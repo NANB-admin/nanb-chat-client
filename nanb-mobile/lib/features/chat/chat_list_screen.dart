@@ -17,6 +17,7 @@ import 'services/sticker_marker.dart';
 import 'widgets/view_once_bubble.dart';
 import 'widgets/connection_banner.dart';
 import 'media_pipeline.dart';
+import '../../app/split_view/split_view_scope.dart';
 import 'widgets/avatar_image.dart';
 import 'widgets/message_status_ticks.dart';
 import 'widgets/new_chat_or_group_sheet.dart';
@@ -297,6 +298,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
     _ensureConnected(notifier);
     // Unsorted: [_orderedVisible] re-sorts (pinned-first) from scratch anyway,
     // so paying for the getter's own sort here would be wasted work.
+    final selectedId = SplitViewScope.selectedIdOf(context);
     final convos = notifier.conversationsUnsorted;
     final visible = _orderedVisible(convos);
     final archivedCount =
@@ -365,6 +367,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
                                 onLongPress: _showConversationActions,
                                 nameFor: notifier.displayNameFor,
                                 avatarFor: notifier.peerAvatarDescriptor,
+                                selectedId: selectedId,
                               ),
                   ),
                   // Connecting finishes BEFORE the backlog drains, so a cold
@@ -848,9 +851,13 @@ class _ChatRows extends StatelessWidget {
     required this.onLongPress,
     required this.nameFor,
     required this.avatarFor,
+    this.selectedId,
   });
   final DesignTokens t;
   final List<Conversation> conversations;
+
+  /// Conversation open in the right pane (two-pane layout), if any.
+  final String? selectedId;
   final void Function(Conversation) onLongPress;
 
   /// Resolves a conversation's display name (peer display name / @username /
@@ -867,12 +874,13 @@ class _ChatRows extends StatelessWidget {
       itemBuilder: (context, i) {
         final c = conversations[i];
         return InkWell(
-          onTap: () =>
-              context.push(Routes.chat.replaceFirst(':conversationId', c.id)),
+          onTap: () => SplitViewScope.openConversation(context, c.id),
           onLongPress: () => onLongPress(c),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
+              // The open chat is highlighted in the two-pane layout.
+              color: c.id == selectedId ? t.surfaceAlt : null,
               border: Border(bottom: BorderSide(color: t.border)),
             ),
             child: Row(

@@ -32,6 +32,8 @@ import '../features/settings/privacy_screen.dart';
 import '../features/settings/recovery_phrase_reveal_settings_screen.dart';
 import '../features/settings/settings_hub_screen.dart';
 import 'providers.dart';
+import 'split_view/chat_list_route_pane.dart';
+import 'split_view/split_view_shell.dart';
 
 class Routes {
   Routes._();
@@ -144,10 +146,34 @@ GoRouter buildRouter({
         name: 'linkPrimaryDevice',
         builder: (context, state) => const LinkPrimaryDeviceScreen(),
       ),
-      GoRoute(
-        path: Routes.chatList,
-        name: 'chatList',
-        builder: (context, state) => const ChatListScreen(),
+      // Chat list + thread share a shell so a wide web window can show them
+      // side by side (list left, thread right). Narrow windows and mobile see
+      // the same one-pane push/pop flow as before.
+      ShellRoute(
+        builder: (context, state, child) => SplitViewShell(
+          selectedConversationId: _selectedConversationId(state.uri),
+          child: child,
+        ),
+        routes: [
+          GoRoute(
+            path: Routes.chatList,
+            name: 'chatList',
+            builder: (context, state) => const ChatListRoutePane(),
+          ),
+          GoRoute(
+            path: Routes.chat,
+            name: 'chat',
+            // Keyed by conversation so switching chats in the right pane gives
+            // a fresh thread (its state is initialised once per conversation).
+            pageBuilder: (context, state) {
+              final id = state.pathParameters['conversationId'] ?? '';
+              return MaterialPage<void>(
+                key: ValueKey('chat-$id'),
+                child: ChatThreadScreen(key: ValueKey(id), conversationId: id),
+              );
+            },
+          ),
+        ],
       ),
       GoRoute(
         path: Routes.newChat,
@@ -175,13 +201,6 @@ GoRouter buildRouter({
         path: Routes.shareTarget,
         name: 'shareTarget',
         builder: (context, state) => const _ShareTargetRoute(),
-      ),
-      GoRoute(
-        path: Routes.chat,
-        name: 'chat',
-        builder: (context, state) => ChatThreadScreen(
-          conversationId: state.pathParameters['conversationId'] ?? '',
-        ),
       ),
       GoRoute(
         path: Routes.contactProfile,
@@ -264,6 +283,13 @@ GoRouter buildRouter({
       ),
     ],
   );
+}
+
+/// The conversation id in a `/chat/<id>[/…]` location, else null.
+String? _selectedConversationId(Uri uri) {
+  final segments = uri.pathSegments;
+  if (segments.length >= 2 && segments.first == 'chat') return segments[1];
+  return null;
 }
 
 /// Renders the share-target picker from the pending-share state, falling back

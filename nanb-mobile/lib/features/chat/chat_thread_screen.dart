@@ -11,6 +11,7 @@ import 'package:permission_handler/permission_handler.dart' as ph;
 
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
+import '../../app/split_view/split_view_scope.dart';
 import '../../app/router.dart';
 import '../../core/gif/gif_client.dart';
 import '../../core/gif/gif_result.dart';
@@ -1430,6 +1431,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                 // scan-to-add, notification taps), which REPLACES the stack —
                 // Navigator.maybePop() then has nothing to pop and the arrow
                 // goes dead. Fall back to the chat list explicitly.
+                showBack: !SplitViewScope.isSplitOf(context),
                 onBack: () {
                   if (context.canPop()) {
                     context.pop();

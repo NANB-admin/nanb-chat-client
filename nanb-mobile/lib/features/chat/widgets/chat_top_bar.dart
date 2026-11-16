@@ -16,6 +16,7 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
     this.verified = false,
     this.isGroup = false,
     this.onBack,
+    this.showBack = true,
     this.onTitleTap,
     this.onCall,
     this.onVideoCall,
@@ -36,6 +37,10 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
   final String? sub;
   final bool verified;
   final VoidCallback? onBack;
+
+  /// False in the two-pane layout, where the list is always visible beside
+  /// the thread so there is nothing to go back to.
+  final bool showBack;
 
   /// Tapped when the user touches the avatar / name / sub-line area.
   /// Production wires this to the contact profile route.
@@ -66,14 +71,16 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
       ),
       child: Row(
         children: [
-          IconButton(
-            icon: Icon(Icons.arrow_back, color: t.text),
-            iconSize: 22,
-            padding: const EdgeInsets.all(4),
-            constraints: const BoxConstraints(),
-            onPressed: onBack ?? () => Navigator.of(context).maybePop(),
-          ),
-          const SizedBox(width: 10),
+          if (showBack) ...[
+            IconButton(
+              icon: Icon(Icons.arrow_back, color: t.text),
+              iconSize: 22,
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(),
+              onPressed: onBack ?? () => Navigator.of(context).maybePop(),
+            ),
+            const SizedBox(width: 10),
+          ],
           Expanded(
             child: InkWell(
               onTap: onTitleTap,

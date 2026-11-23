@@ -22,7 +22,7 @@ exactly the source that build was made from.
 | `nanb-mobile/nanb_crypto/` | Native plugin that exposes CoreCrypto to Dart |
 | `nanb-arti-ffi/` | Rust bridge that embeds the Arti Tor client |
 
-The server is **not** part of this repository.
+The server is in its own repository, [nanb-chat-server](https://github.com/NANB-admin/nanb-chat-server) (AGPL-3.0). If you would rather run your own, follow its [self-hosting guide](https://github.com/NANB-admin/nanb-chat-server/blob/main/SELF_HOSTING.md) and set **Settings > Network > Server URL** in the app.
 
 ## Building
 

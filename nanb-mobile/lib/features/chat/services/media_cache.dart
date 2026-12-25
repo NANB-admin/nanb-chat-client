@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import '../media_pipeline.dart';
 import '../models/chat_message.dart';
+import '../models/chunk_manifest.dart';
+import '../models/chunked_media_exception.dart';
 import '../models/message_kind.dart';
 import '../video/video_thumbnail_loader.dart';
 
@@ -33,7 +35,12 @@ class MediaCache {
   final LinkedHashMap<String, Uint8List> _thumbs =
       LinkedHashMap<String, Uint8List>();
   int _thumbsTotal = 0;
-  final Map<String, Future<List<int>>> _inflight = {};
+  final Map<String, Future<List<int>?>> _inflight = {};
+
+  /// Manifests of LARGE (chunked) messages, by envelope id. Such media is never
+  /// held in memory — it streams to a temp file — so the bytes cache stays empty
+  /// for these and this remembers that fact (and where the chunks are).
+  final Map<String, ChunkManifest> _manifests = {};
   final Map<String, Future<Uint8List?>> _inflightThumbs = {};
 
   /// Synchronous cache peek by key (envelope OR outbox id). No LRU bump — lets
@@ -55,6 +62,7 @@ class MediaCache {
       return Future.value(cachedBytes);
     }
     if (m.kind == MessageKind.text) return Future.value(null);
+    if (_manifests.containsKey(m.envelopeId)) return Future.value(null);
     final id = m.mediaId,
         key = m.mediaKey,
         sha = m.mediaSha256,
@@ -77,17 +85,26 @@ class MediaCache {
       sizeBytes: size,
       mimeType: mime,
     );
-    final future = _media.download(descriptor).then((bytes) {
+    final Future<List<int>?> future = _media.download(descriptor).then<List<int>?>((bytes) {
       put(m.envelopeId, bytes);
       _inflight.remove(m.envelopeId);
       return bytes;
     }).onError<Object>((e, st) {
       _inflight.remove(m.envelopeId);
+      if (e is ChunkedMediaException) {
+        // A large object: no bytes to hand back, remember its manifest instead.
+        _manifests[m.envelopeId] = e.manifest;
+        return null;
+      }
       throw e;
     });
     _inflight[m.envelopeId] = future;
     return future;
   }
+
+  /// The chunk manifest for [m] once known (after [bytesFor] discovered it is a
+  /// large object), else null.
+  ChunkManifest? manifestFor(String envelopeId) => _manifests[envelopeId];
 
   /// Returns the decoded first-frame JPEG bytes for a video message, fetching +
   /// decoding on first access and caching the result. Null for non-video kinds,
@@ -157,6 +174,7 @@ class MediaCache {
   void evict(String key) {
     final existing = _bytes.remove(key);
     if (existing != null) _bytesTotal -= existing.length;
+    _manifests.remove(key);
   }
 
   /// Drop the cached thumbnail for [key].
@@ -171,6 +189,7 @@ class MediaCache {
     _bytes.clear();
     _bytesTotal = 0;
     _inflight.clear();
+    _manifests.clear();
     _thumbs.clear();
     _thumbsTotal = 0;
     _inflightThumbs.clear();

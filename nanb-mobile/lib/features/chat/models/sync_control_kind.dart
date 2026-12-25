@@ -10,10 +10,14 @@
 /// - [accountDeleted]: the peer is deleting their account; the chat with them
 ///   is deleted. Honored only from the chat's peer, never an own device.
 /// - [viewOnceOpened]: a view-once message was opened; every copy is emptied.
+/// - [historyRequest]: this account's own device asks its OTHER devices to
+///   replay a chat's history to it. Honored only from an own device.
 enum SyncControlKind {
   deleteForMe,
   groupDeleted,
+  groupLeave,
   conversationDeleted,
   accountDeleted,
   viewOnceOpened,
+  historyRequest,
 }

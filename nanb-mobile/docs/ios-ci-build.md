@@ -51,7 +51,7 @@ approach) keeps the common app build fast.
 
 ### What `ios.yml` does, step by step
 
-1. Checkout + set up Flutter (pinned `3.44.0`) + `flutter pub get`.
+1. Checkout + set up Flutter (pinned `3.50.2`) + `flutter pub get`.
 2. **Materialize `GoogleService-Info.plist`** from the `GOOGLE_SERVICE_INFO_PLIST_BASE64`
    secret (see [Secrets](#secrets)). The Runner target references it as a bundle
    resource, so the build **fails without it** — by design (FCM push needs it).

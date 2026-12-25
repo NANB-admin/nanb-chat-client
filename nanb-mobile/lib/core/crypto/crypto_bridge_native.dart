@@ -5,6 +5,7 @@ import 'conversation_crypto_state.dart';
 import 'crypto_bridge.dart';
 import 'decrypt_mls_result.dart';
 import 'mls_exceptions.dart';
+import 'models/buffered_mls_message.dart';
 
 /// Native CoreCrypto MLS implementation. All non-identity methods route
 /// through `MethodChannel("nanb.crypto")` to the Kotlin/Swift shim that
@@ -243,6 +244,16 @@ class CryptoBridgeNative implements CryptoBridge {
       selfRemoved: m['selfRemoved'] as bool,
       newEpoch: m['newEpoch'] as int?,
       senderClientId: m['senderClientId'] as String?,
+      buffered: [
+        for (final b in (m['buffered'] as List<Object?>?) ?? const <Object?>[])
+          if (b is Map)
+            BufferedMlsMessage(
+              plaintext: b['plaintext'] == null
+                  ? null
+                  : List<int>.from(b['plaintext'] as Uint8List),
+              senderClientId: b['senderClientId'] as String?,
+            ),
+      ],
     );
   }
 
@@ -303,6 +314,10 @@ class CryptoBridgeNative implements CryptoBridge {
         return MlsNotImplementedException(msg);
       case 'mls_unknown_group':
         return MlsUnknownGroupException(msg);
+      case 'mls_duplicate_message':
+        return MlsDuplicateMessageException(msg);
+      case 'mls_buffered_future':
+        return MlsBufferedFutureException(msg);
       case 'mls_decrypt_failed':
         return MlsDecryptException(msg);
       case 'mls_io':

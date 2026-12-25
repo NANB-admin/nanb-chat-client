@@ -6,7 +6,6 @@ import 'package:nanb_chat/features/settings/push_enable_service.dart';
 /// without reaching into the service's internals.
 class _Recorder {
   final List<String> steps = [];
-  bool? appNotifications;
   bool? pushOverFcm;
   PushPermission permission = PushPermission.granted;
   bool requestThrows = false;
@@ -14,10 +13,6 @@ class _Recorder {
   bool systemSettingsOpened = false;
 
   PushEnableService build() => PushEnableService(
-        setAppNotificationsEnabled: (v) async {
-          appNotifications = v;
-          steps.add('app');
-        },
         setPushOverFcmEnabled: (v) async {
           pushOverFcm = v;
           steps.add('fcm');
@@ -42,16 +37,15 @@ class _Recorder {
 
 void main() {
   group('PushEnableService.enable', () {
-    test('turns on both in-app prefs', () async {
+    test('turns on the in-app push pref', () async {
       final r = _Recorder();
 
       await r.build().enable();
 
-      expect(r.appNotifications, isTrue);
       expect(r.pushOverFcm, isTrue);
     });
 
-    test('writes both prefs before asking the OS for permission', () async {
+    test('writes the pref before asking the OS for permission', () async {
       // The FCM providers read the prefs, so asking first would run the whole
       // sequence against the old values and mint nothing.
       final r = _Recorder();

@@ -34,6 +34,12 @@ class _MockConversationsNotifier extends Mock implements ConversationsNotifier {
   @override
   bool get catchupSettled => true;
 
+  /// Whether this (fake) device is still waiting for a history backfill.
+  bool awaiting = false;
+
+  @override
+  bool get awaitingHistory => awaiting;
+
 
   // A mounted, connected notifier has hydrated from disk — so an empty list
   // renders the empty state, not the cold-start loader.
@@ -118,8 +124,64 @@ void main() {
     });
   });
 
-  group('ChatListScreen FAB Sheet', () {
-    testWidgets('FAB opens the new-chat/new-group sheet on tap', (tester) async {
+  group('ChatListScreen empty list on a freshly linked device', () {
+    Future<void> pumpEmpty(WidgetTester tester, _MockConversationsNotifier mock) async {
+      when(() => mock.connect()).thenAnswer((_) async {});
+      when(() => mock.runDisappearingSweep(any())).thenAnswer((_) async {});
+      when(() => mock.conversations).thenReturn([]);
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: Routes.chatList,
+            builder: (context, state) => const ChatListScreen(),
+          ),
+        ],
+        initialLocation: Routes.chatList,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [conversationsProvider.overrideWith((ref) => mock)],
+          child: MaterialApp.router(theme: buildLightTheme(), routerConfig: router),
+        ),
+      );
+      // The loading notice has a spinner, so pumpAndSettle would never return.
+      await tester.pump();
+    }
+
+    testWidgets('says the history is loading while a linked device waits for it',
+        (tester) async {
+      final mock = _MockConversationsNotifier()..awaiting = true;
+
+      await pumpEmpty(tester, mock);
+
+      expect(find.text('Loading your chat history…'), findsOneWidget);
+      expect(find.text('No conversations yet'), findsNothing);
+    });
+
+    testWidgets('shows the plain empty state when no history is expected',
+        (tester) async {
+      await pumpEmpty(tester, _MockConversationsNotifier());
+
+      expect(find.text('No conversations yet'), findsOneWidget);
+      expect(find.text('Loading your chat history…'), findsNothing);
+    });
+
+    testWidgets('falls back to the empty state once the wait is over',
+        (tester) async {
+      final mock = _MockConversationsNotifier()..awaiting = true;
+      await pumpEmpty(tester, mock);
+      expect(find.text('Loading your chat history…'), findsOneWidget);
+
+      mock.awaiting = false;
+      // The empty state re-checks on a slow tick.
+      await tester.pump(const Duration(seconds: 6));
+
+      expect(find.text('No conversations yet'), findsOneWidget);
+    });
+  });
+
+  group('ChatListScreen new-chat sheet', () {
+    testWidgets('the + button opens the new-chat/new-group sheet on tap', (tester) async {
       final mockConversations = _MockConversationsNotifier();
 
       when(() => mockConversations.connect()).thenAnswer((_) async {});
@@ -158,8 +220,8 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Tap FAB
-      await tester.tap(find.byType(FloatingActionButton));
+      // Tap +
+      await tester.tap(find.byTooltip('New chat or group'));
       await tester.pumpAndSettle();
 
       // Sheet should be visible with both options
@@ -206,8 +268,8 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Tap FAB to open sheet
-      await tester.tap(find.byType(FloatingActionButton));
+      // Tap + to open sheet
+      await tester.tap(find.byTooltip('New chat or group'));
       await tester.pumpAndSettle();
 
       // Tap "New chat"
@@ -262,8 +324,8 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Tap FAB to open sheet
-      await tester.tap(find.byType(FloatingActionButton));
+      // Tap + to open sheet
+      await tester.tap(find.byTooltip('New chat or group'));
       await tester.pumpAndSettle();
 
       // Tap "New group"
@@ -516,19 +578,28 @@ void main() {
   group('ChatListScreen delete conversation', () {
     late _MockConversationsNotifier mockConversations;
 
-    Widget buildHarness(Conversation conversation) {
+    /// [inShell] nests the list in a ShellRoute, as the app's router does, so
+    /// the list has its own navigator below the one dialogs open on.
+    Widget buildHarness(Conversation conversation, {bool inShell = false}) {
       when(() => mockConversations.connect()).thenAnswer((_) async {});
       when(() => mockConversations.runDisappearingSweep(any()))
           .thenAnswer((_) async {});
       when(() => mockConversations.conversations).thenReturn([conversation]);
       when(() => mockConversations.deleteConversationEverywhere(any()))
           .thenAnswer((_) async {});
+      final list = GoRoute(
+        path: Routes.chatList,
+        builder: (context, state) => const ChatListScreen(),
+      );
       final router = GoRouter(
         routes: [
-          GoRoute(
-            path: Routes.chatList,
-            builder: (context, state) => const ChatListScreen(),
-          ),
+          if (inShell)
+            ShellRoute(
+              builder: (context, state, child) => child,
+              routes: [list],
+            )
+          else
+            list,
         ],
         initialLocation: Routes.chatList,
       );
@@ -591,6 +662,36 @@ void main() {
 
       verify(() => mockConversations.deleteConversationEverywhere('1to1:a:b')).called(1);
       expect(find.text('Delete @bob?'), findsNothing);
+    });
+
+    Future<void> openDeleteDialog(WidgetTester tester) async {
+      await tester.pumpWidget(buildHarness(oneToOne, inShell: true));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('@bob'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('confirming Delete deletes when the list sits in the app shell',
+        (tester) async {
+      await openDeleteDialog(tester);
+
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.pumpAndSettle();
+
+      verify(() => mockConversations.deleteConversationEverywhere('1to1:a:b'))
+          .called(1);
+    });
+
+    testWidgets('cancelling Delete returns to the list in the app shell',
+        (tester) async {
+      await openDeleteDialog(tester);
+
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('@bob'), findsOneWidget);
     });
 
     testWidgets('pin action calls notifier.setPinned', (tester) async {
@@ -702,15 +803,13 @@ void main() {
       members: const [],
     );
 
-    testWidgets('search icon opens the field; typing filters by name',
+    testWidgets('typing in the search field filters by name',
         (tester) async {
       await tester.pumpWidget(buildHarness([bob, atlas]));
       await tester.pumpAndSettle();
       expect(find.text('@bob'), findsOneWidget);
       expect(find.text('Atlas'), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.search));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'bob');
       await tester.pumpAndSettle();
 
@@ -722,8 +821,6 @@ void main() {
       await tester.pumpWidget(buildHarness([bob, atlas]));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.search));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '@BOB');
       await tester.pumpAndSettle();
 
@@ -735,8 +832,6 @@ void main() {
       await tester.pumpWidget(buildHarness([bob, atlas]));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.search));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'zzz');
       await tester.pumpAndSettle();
 
@@ -744,21 +839,18 @@ void main() {
       expect(find.text('@bob'), findsNothing);
     });
 
-    testWidgets('close clears the query and restores the full list',
+    testWidgets('clearing the query restores the full list',
         (tester) async {
       await tester.pumpWidget(buildHarness([bob, atlas]));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(Icons.search));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'bob');
       await tester.pumpAndSettle();
       expect(find.text('Atlas'), findsNothing);
 
-      await tester.tap(find.byIcon(Icons.close));
+      await tester.tap(find.byTooltip('Clear search'));
       await tester.pumpAndSettle();
 
-      expect(find.byType(TextField), findsNothing);
       expect(find.text('@bob'), findsOneWidget);
       expect(find.text('Atlas'), findsOneWidget);
     });

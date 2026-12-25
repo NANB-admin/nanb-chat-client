@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
 import '../models/link_preview.dart';
+import '../services/text_direction_detector.dart';
+import 'bubble_stamp.dart';
+import 'bubble_style.dart';
 import 'link_preview_card.dart';
 import 'linkified_text.dart';
 import 'open_link_dialog.dart';
+import 'reply_preview.dart';
 import 'sender_name_label.dart';
 
 /// Status of an outgoing message (matches the design's Bubble).
@@ -50,7 +53,7 @@ class MessageBubble extends StatelessWidget {
   /// in the browser ([confirmAndOpenLink]).
   final ValueChanged<String>? onOpenLink;
 
-  /// Called when the quoted reply preview above the bubble is tapped (the thread
+  /// Called when the quoted reply preview inside the bubble is tapped (the thread
   /// uses it to scroll to the original message). Null → the preview isn't
   /// tappable.
   final VoidCallback? onTapReply;
@@ -64,56 +67,50 @@ class MessageBubble extends StatelessWidget {
     final t = DesignTokens.of(context);
     final bg = mine ? t.bubbleOut : t.bubbleIn;
     final fg = mine ? t.bubbleOutText : t.text;
-    final tailRadius = mine
-        ? const BorderRadius.only(
-            topLeft: Radius.circular(14),
-            topRight: Radius.circular(14),
-            bottomLeft: Radius.circular(14),
-            bottomRight: Radius.circular(4),
-          )
-        : const BorderRadius.only(
-            topLeft: Radius.circular(14),
-            topRight: Radius.circular(14),
-            bottomRight: Radius.circular(14),
-            bottomLeft: Radius.circular(4),
-          );
-    final radius = tail ? tailRadius : BorderRadius.circular(14);
-
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstraintsTransformBox(
-        constraintsTransform: (c) => c.copyWith(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
-        child: Column(
-          crossAxisAlignment:
-              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            if (senderLabel != null && !mine)
-              SenderNameLabel(
-                label: senderLabel!,
-                color: senderColor ?? t.accent,
-              ),
-            if (replyWho != null && replyText != null)
-              _ReplyPreview(
-                who: replyWho!,
-                text: replyText!,
-                t: t,
-                onTap: onTapReply,
-              ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: radius,
-                border: mine ? null : Border.all(color: t.bubbleInBorder),
-              ),
-              child: _bubbleContent(context, fg),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment:
+            mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          if (senderLabel != null && !mine)
+            SenderNameLabel(
+              label: senderLabel!,
+              color: senderColor ?? t.accent,
             ),
-            const SizedBox(height: 2),
-            _TimeLine(time: time, mine: mine, status: status, t: t),
-          ],
-        ),
+          Container(
+            constraints: BoxConstraints(maxWidth: BubbleStyle.maxWidth(context)),
+            padding: BubbleStyle.padding,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BubbleStyle.radius(mine: mine, tail: tail),
+              border: mine ? null : Border.all(color: t.bubbleInBorder),
+            ),
+            // As wide as the widest of quote, text and time, so the time can
+            // sit at the right edge.
+            child: IntrinsicWidth(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (replyWho != null && replyText != null)
+                    ReplyPreview(
+                      who: replyWho!,
+                      text: replyText!,
+                      t: t,
+                      onTap: onTapReply,
+                    ),
+                  _bubbleContent(context, fg),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: BubbleStamp(time: time, mine: mine, status: status),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -144,7 +141,7 @@ class MessageBubble extends StatelessWidget {
   /// either bubble colour — and links are left alone there, since a tap on a
   /// search result jumps to the message instead.
   Widget _buildText(BuildContext context, Color fg) {
-    final base = TextStyle(fontSize: 14, color: fg, height: 1.4);
+    final base = TextStyle(fontSize: 16, color: fg, height: 1.5);
     final q = highlight;
     if (q == null || q.isEmpty) {
       return LinkifiedText(
@@ -173,143 +170,9 @@ class MessageBubble extends StatelessWidget {
       ));
       start = idx + q.length;
     }
-    return Text.rich(TextSpan(style: base, children: spans));
-  }
-}
-
-class _ReplyPreview extends StatelessWidget {
-  const _ReplyPreview({
-    required this.who,
-    required this.text,
-    required this.t,
-    this.onTap,
-  });
-  final String who;
-  final String text;
-  final DesignTokens t;
-
-  /// Tapping the chip (jump to the quoted message). Null → not tappable.
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    // NOTE: deliberately a uniform borderRadius + a separate accent strip
-    // (not a left-only BorderSide with top-only corners). Impeller on Android
-    // mis-renders an asymmetric border + asymmetric borderRadius combo as a
-    // solid filled block.
-    //
-    // This chip sits ABOVE the bubble on the page background, not inside it, so
-    // it must be coloured from the page palette (surfaceAlt / textMuted) for
-    // both mine and incoming. Never reuse bubbleOutText here: in light mode it
-    // is page-coloured (near-white), which renders invisible on the page bg.
-    final chip = ClipRRect(
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 2),
-        color: t.surfaceAlt,
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(width: 3, color: t.accent),
-              Flexible(
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        who,
-                        style: monoStyle(
-                          fontSize: 10,
-                          color: t.textMuted.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      Text(
-                        text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: t.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (onTap == null) return chip;
-    // Opaque so the whole chip (not just its text) is the tap target; a
-    // long-press still reaches the bubble's own actions menu.
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: chip,
-    );
-  }
-}
-
-class _TimeLine extends StatelessWidget {
-  const _TimeLine({
-    required this.time,
-    required this.mine,
-    required this.status,
-    required this.t,
-  });
-  final String time;
-  final bool mine;
-  final BubbleStatus? status;
-  final DesignTokens t;
-
-  IconData? _statusIcon() {
-    if (!mine || status == null) return null;
-    switch (status!) {
-      case BubbleStatus.pending:
-        return Icons.schedule;
-      case BubbleStatus.sent:
-        return Icons.check;
-      case BubbleStatus.delivered:
-        return Icons.done_all;
-      case BubbleStatus.read:
-        return Icons.done_all;
-    }
-  }
-
-  Color _statusColor() {
-    if (status == BubbleStatus.read) return t.accent;
-    return t.textFaint;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final icon = _statusIcon();
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            time,
-            style: monoStyle(
-              fontSize: 9.5,
-              color: t.textFaint,
-              letterSpacing: 0.3,
-            ),
-          ),
-          if (icon != null) ...[
-            const SizedBox(width: 4),
-            Icon(icon, size: 11, color: _statusColor()),
-          ],
-        ],
-      ),
+    return Text.rich(
+      TextSpan(style: base, children: spans),
+      textDirection: TextDirectionDetector.detect(text),
     );
   }
 }

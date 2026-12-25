@@ -2,14 +2,18 @@ import 'dart:async';
 
 import '../models/chat_message.dart';
 import '../models/conversation_kind.dart';
+import '../models/group_member.dart';
 import '../models/message_control.dart';
 import '../models/system_event.dart';
 import 'account_deletion_notice.dart';
 import 'view_once_service.dart';
+import 'control_target_resolver.dart';
 import 'conversation_delete_sync_service.dart';
+import 'history_sync_service.dart';
 import 'conversation_state_applier.dart';
 import 'delete_sync_service.dart';
 import 'group_avatar_service.dart';
+import 'group_departure_service.dart';
 import 'group_disband_service.dart';
 import 'pin_service.dart';
 import 'reaction_service.dart';
@@ -40,9 +44,11 @@ class ControlReceiver {
     required DeleteSyncService deleteSync,
     required ConversationStateApplier stateApplier,
     required ConversationDeleteSyncService conversationDeleteSync,
+    required HistorySyncService historySync,
     AccountDeletionNotice? accountDeletionNotice,
     ViewOnceService? viewOnce,
     required GroupDisbandService groupDisband,
+    required GroupDepartureService departures,
     required Future<void> Function(String conversationId, ChatMessage message)
         deleteMessageLocal,
     required Future<void> Function(String conversationId, SystemEvent event)
@@ -59,9 +65,11 @@ class ControlReceiver {
         _deleteSync = deleteSync,
         _stateApplier = stateApplier,
         _conversationDeleteSync = conversationDeleteSync,
+        _historySync = historySync,
         _accountDeletionNotice = accountDeletionNotice,
         _viewOnce = viewOnce,
-        _groupDisband = groupDisband,
+        _groupDisband = groupDisband,
+        _departures = departures,
         _deleteMessageLocal = deleteMessageLocal,
         _appendSystemEvent = appendSystemEvent;
 
@@ -77,9 +85,11 @@ class ControlReceiver {
   final DeleteSyncService _deleteSync;
   final ConversationStateApplier _stateApplier;
   final ConversationDeleteSyncService _conversationDeleteSync;
+  final HistorySyncService _historySync;
   final AccountDeletionNotice? _accountDeletionNotice;
   final ViewOnceService? _viewOnce;
   final GroupDisbandService _groupDisband;
+  final GroupDepartureService _departures;
   final Future<void> Function(String, ChatMessage) _deleteMessageLocal;
   final Future<void> Function(String, SystemEvent) _appendSystemEvent;
 
@@ -197,6 +207,17 @@ class ControlReceiver {
       );
       return;
     }
+    if (control.isHistoryRequest) {
+      // A sibling device of OURS is missing history and asks us to replay it.
+      // Honored only from an own device; the replay runs after this lock.
+      await _historySync.applyInbound(
+        conversationId: conversationId,
+        control: control,
+        senderDeviceId: senderDeviceId,
+        myDeviceId: myDeviceId,
+      );
+      return;
+    }
     if (control.isViewOnceOpened) {
       await _viewOnce?.applyInbound(
         conversationId: conversationId,
@@ -249,22 +270,37 @@ class ControlReceiver {
       );
       return;
     }
+    if (control.isGroupLeave) {
+      await _departures.applyInbound(
+        conversationId: conversationId,
+        senderDeviceId: senderDeviceId,
+        myDeviceId: myDeviceId,
+      );
+      return;
+    }
     if (control.isPin) {
       // The conversation pin is a SHARED chat property: the peer OR one of our
       // own devices pinned/unpinned a message. Anyone in the chat may change it
       // (no own-device gate), last-write-wins. Already inside this
       // conversation's lock — apply inline.
+      final named = await ControlTargetResolver(_host).find(
+        conversationId,
+        envelopeId: control.targetEnvelopeId,
+        clientMsgId: control.targetCid,
+      );
+      // Our own id for that message; the sender's if we don't hold it.
+      final targetId = named?.envelopeId ?? control.targetEnvelopeId;
       if (control.pinRemove) {
         // Clear only if the id still matches — a late unpin of an
         // already-replaced pin must not wipe the newer one. Empty target
         // (defensive) clears unconditionally.
         final live = _host.conversation(conversationId);
-        final tgt = control.targetEnvelopeId;
-        if (live != null && (tgt.isEmpty || live.pinnedEnvelopeId == tgt)) {
+        if (live != null &&
+            (targetId.isEmpty || live.pinnedEnvelopeId == targetId)) {
           await _pins.applyLocked(conversationId, null);
         }
       } else {
-        await _pins.applyLocked(conversationId, control.targetEnvelopeId);
+        await _pins.applyLocked(conversationId, targetId);
       }
       return;
     }
@@ -293,45 +329,50 @@ class ControlReceiver {
     // an envelope id.
     final live = _host.conversation(conversationId);
     final senderIsMe = await _host.isMyDeviceWarm(senderDeviceId, myDeviceId);
-    final target = live?.messages
-        .where((m) => m.envelopeId == control.targetEnvelopeId)
-        .cast<ChatMessage?>()
-        .firstWhere((_) => true, orElse: () => null);
-    if (target != null) {
+    final resolver = ControlTargetResolver(_host);
+
+    String? accountFor(String deviceId) {
+      for (final m in live?.members ?? const <GroupMember>[]) {
+        if (m.deviceId == deviceId) return m.accountId;
+      }
+      return null;
+    }
+
+    bool wroteIt(ChatMessage target) {
       // Author and unsender must be on the same side. `mine` marks messages
       // this account authored; a self-synced unsend arrives from one of our own
       // devices (senderIsMe). Opposite sides ⇒ someone is trying to delete a
       // message they didn't write.
-      if (target.mine != senderIsMe) return;
-      if (!senderIsMe &&
-          live != null &&
-          live.kind == ConversationKind.group &&
-          senderDeviceId != target.senderDeviceId) {
-        // In a group, a member may unsend only their OWN message: map both
-        // device ids to their member account and require they match.
-        String? accountFor(String dev) {
-          for (final m in live.members) {
-            if (m.deviceId == dev) return m.accountId;
-          }
-          return null;
-        }
-
-        final senderAccount = accountFor(senderDeviceId);
-        final authorAccount = accountFor(target.senderDeviceId);
-        if (senderAccount == null ||
-            authorAccount == null ||
-            senderAccount != authorAccount) {
-          return;
-        }
+      if (target.mine != senderIsMe) return false;
+      if (senderIsMe ||
+          live?.kind != ConversationKind.group ||
+          senderDeviceId == target.senderDeviceId) {
+        return true;
       }
+      // In a group, a member may unsend only their OWN message: both device
+      // ids must map to the same member account.
+      final senderAccount = accountFor(senderDeviceId);
+      return senderAccount != null &&
+          senderAccount == accountFor(target.senderDeviceId);
+    }
+
+    final target = await resolver.find(
+      conversationId,
+      envelopeId: control.targetEnvelopeId,
+      clientMsgId: control.targetCid,
+      accepts: wroteIt,
+    );
+    if (target != null) {
       await _deleteMessageLocal(conversationId, target);
       return;
     }
-    // Target isn't in our in-memory window, so we can't verify who wrote it.
-    // Accept a blind DB delete ONLY when it is self-synced from one of our own
-    // devices (our own unsend of our own message); never delete an unseen
-    // message on a peer's unverifiable say-so.
-    if (senderIsMe) {
+    // Nothing we can verify. Accept a blind DB delete ONLY when it is
+    // self-synced from one of our own devices and names no message we hold
+    // from someone else; never delete an unseen message on a peer's say-so.
+    if (senderIsMe &&
+        await resolver.find(conversationId,
+                envelopeId: control.targetEnvelopeId) ==
+            null) {
       await _host.db.deleteMessage(control.targetEnvelopeId);
     }
   }

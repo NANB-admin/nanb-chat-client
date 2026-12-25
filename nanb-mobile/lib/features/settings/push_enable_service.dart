@@ -14,22 +14,19 @@ import '../../core/push/push_permission.dart';
 /// without Riverpod, Firebase, or a platform channel.
 class PushEnableService {
   PushEnableService({
-    required Future<void> Function(bool) setAppNotificationsEnabled,
     required Future<void> Function(bool) setPushOverFcmEnabled,
     required Future<void> Function()? activateFcm,
     required Future<bool> Function() requestPermission,
     required Future<PushPermission> Function() readPermission,
     required Future<void> Function() registerToken,
     required Future<bool> Function() openSystemSettings,
-  })  : _setAppNotificationsEnabled = setAppNotificationsEnabled,
-        _setPushOverFcmEnabled = setPushOverFcmEnabled,
+  })  : _setPushOverFcmEnabled = setPushOverFcmEnabled,
         _activateFcm = activateFcm,
         _requestPermission = requestPermission,
         _readPermission = readPermission,
         _registerToken = registerToken,
         _openSystemSettings = openSystemSettings;
 
-  final Future<void> Function(bool) _setAppNotificationsEnabled;
   final Future<void> Function(bool) _setPushOverFcmEnabled;
   final Future<void> Function()? _activateFcm;
   final Future<bool> Function() _requestPermission;
@@ -48,8 +45,8 @@ class PushEnableService {
   /// notifications on and still get nothing".
   ///
   /// Order is load-bearing:
-  ///  1. both in-app prefs first — the FCM providers read them, so flipping
-  ///     them later would leave this session using the old values;
+  ///  1. the in-app push pref first — the FCM providers read it, so flipping
+  ///     it later would leave this session using the old value;
   ///  2. bring Firebase up, or there is nothing to ask permission for and no
   ///     token to mint;
   ///  3. ask the OS;
@@ -61,7 +58,6 @@ class PushEnableService {
   /// caller should offer [openSystemSettings] — on iOS the OS prompt never
   /// appears twice, so no amount of retrying here will help.
   Future<PushPermission> enable() async {
-    await _setAppNotificationsEnabled(true);
     await _setPushOverFcmEnabled(true);
     try {
       await _activateFcm?.call();

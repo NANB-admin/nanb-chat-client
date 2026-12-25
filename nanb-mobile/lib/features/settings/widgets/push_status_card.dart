@@ -71,7 +71,6 @@ class _PushStatusCardState extends ConsumerState<PushStatusCard> {
     final prefs = ref.watch(appPreferencesProvider).value;
     final registrar = ref.watch(pushTokenRegistrarProvider);
     final status = PushDeliveryStatus(
-      appNotificationsEnabled: prefs.notificationsEnabled,
       pushOverFcmEnabled: prefs.pushOverFcmEnabled,
       permission: _permission ?? PushPermission.unknown,
       hasServerToken: registrar.lastFoundNoToken
@@ -151,9 +150,6 @@ class _PushStatusCardState extends ConsumerState<PushStatusCard> {
       case PushBlocker.none:
         return 'Notifications are on and this device is registered with the '
             'server.';
-      case PushBlocker.appNotificationsOff:
-        return 'The "Enable notifications" switch above is off, so Chat never '
-            'asks to wake this device.';
       case PushBlocker.pushOverFcmOff:
         return 'Push over Google (Settings → Privacy) is off. It is off by '
             'default for privacy, and nothing can wake a closed app without '

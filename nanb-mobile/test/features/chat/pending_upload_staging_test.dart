@@ -114,4 +114,25 @@ void main() {
       expect(keyA, isNot(equals(keyB)));
     });
   });
+  group('pendingUploadStagingFor', () {
+    test('the web build stages in memory (a browser has no documents directory)',
+        () {
+      expect(pendingUploadStagingFor(isWeb: true),
+          isA<PendingUploadStagingInMemory>());
+    });
+
+    test('phones stage on disk', () {
+      expect(pendingUploadStagingFor(isWeb: false),
+          isA<PendingUploadStagingImpl>());
+    });
+
+    test('the in-memory staging round-trips the bytes for the upload worker',
+        () async {
+      final staging = pendingUploadStagingFor(isWeb: true);
+      final key =
+          await staging.writeEncrypted(outboxId: 'o-1', plaintext: [1, 2, 3]);
+
+      expect(await staging.readDecrypted(outboxId: 'o-1', key: key), [1, 2, 3]);
+    });
+  });
 }

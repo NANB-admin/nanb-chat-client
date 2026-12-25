@@ -76,6 +76,12 @@ class UnconfirmedMessageResender {
   static const int _maxMessagesPerRun = 50;
   static const Duration _resendWindow = Duration(days: 14);
 
+  /// How far back a group change re-sends messages that ARE confirmed. See
+  /// [_unconfirmed]: a confirmation names the message, not the device, so with
+  /// several devices it can't say who is still missing it. Short, because the
+  /// loss it covers is the burst of messages in flight around a rebuild.
+  static const Duration _groupChangeRecentWindow = Duration(hours: 1);
+
   final Map<String, Timer> _timers = {};
 
   /// Call when [conversationId]'s MLS group was just built or adopted. Debounced,
@@ -148,9 +154,10 @@ class UnconfirmedMessageResender {
         convo.cryptoMode != CryptoMode.mls) {
       return const [];
     }
-    final candidates = await _unconfirmed(convo, sweep: sweep);
-    if (candidates.isEmpty) return const [];
     final recipients = await _fanoutRecipients(convo);
+    final candidates = await _unconfirmed(convo,
+        sweep: sweep, multiDevice: recipients.length > 1);
+    if (candidates.isEmpty) return const [];
     final now = _clock();
     final payloads = <SubmitMessagePayload>[];
     final attempted = <String>[];
@@ -181,11 +188,20 @@ class UnconfirmedMessageResender {
 
   /// This device's own sent messages with no end-to-end confirmation, oldest
   /// first, limited to the newest [_maxMessagesPerRun].
+  ///
+  /// On a group change with more than one other device ([multiDevice]), recent
+  /// messages go out again even when confirmed. A receipt from the peer's phone
+  /// says nothing about the peer's other phone or our own other devices (which
+  /// never send one), and a message sealed to the group just replaced is lost on
+  /// every device that moved to the new group before reading it. Receivers drop
+  /// the copies they already have by `_cid`.
   Future<List<ChatMessage>> _unconfirmed(
     Conversation convo, {
     required bool sweep,
+    bool multiDevice = false,
   }) async {
     final myDeviceId = await _host.selfDeviceId();
+    final recentCutoff = _clock().subtract(_groupChangeRecentWindow);
     final cutoff = _clock().subtract(_resendWindow);
     final eligible = <ChatMessage>[];
     for (final m in convo.messages) {
@@ -197,6 +213,10 @@ class UnconfirmedMessageResender {
         continue;
       }
       if (!await _attemptAllowed(m, sweep: sweep)) continue;
+      if (!sweep && multiDevice && !m.serverTs.isBefore(recentCutoff)) {
+        eligible.add(m);
+        continue;
+      }
       if (m.deliveryStatus == MessageDeliveryStatus.sent ||
           (m.deliveryStatus == MessageDeliveryStatus.delivered &&
               await _transportReceipts.contains(m.envelopeId))) {

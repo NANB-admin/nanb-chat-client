@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
+import '../../../app/widgets/app_icon.dart';
 import '../models/chat_message.dart';
 import '../models/message_kind.dart';
+import 'bubble_style.dart';
 
 /// Stands in for a view-once message in the thread. It never shows the content:
 /// the recipient taps it to open the viewer once; afterwards, and always on the
@@ -32,63 +34,90 @@ class ViewOnceBubble extends StatelessWidget {
         _ => 'Message',
       };
 
-  /// The line shown for a view-once message here and in the chat list.
+  /// The line shown for a view-once message in the chat list.
   static String label(ChatMessage m) {
     if (m.viewOnceOpenedAt != null) return 'Opened';
     return '${kindLabel(m.kind)} · View once';
   }
 
+  String get _subtitle {
+    if (message.viewOnceOpenedAt != null) return 'Opened · $time';
+    if (onOpen != null) return 'Tap to open · $time';
+    return time;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = DesignTokens.of(context);
-    final opened = message.viewOnceOpenedAt != null;
-    final color = message.mine ? t.accentOn : t.text;
+    final mine = message.mine;
     final bubble = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      constraints: BoxConstraints(maxWidth: BubbleStyle.maxWidth(context)),
+      padding: BubbleStyle.padding,
       decoration: BoxDecoration(
-        color: message.mine ? t.accent : t.surfaceAlt,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: t.border),
+        color: mine ? t.bubbleOut : t.bubbleIn,
+        borderRadius: BubbleStyle.radius(mine: mine),
+        border: mine ? null : Border.all(color: t.bubbleInBorder),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(opened ? Icons.radio_button_unchecked : Icons.looks_one,
-              size: 18, color: color),
-          const SizedBox(width: 8),
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: t.accentContainer,
+              shape: BoxShape.circle,
+            ),
+            child: AppIcon('view_once', size: 22, color: t.accent),
+          ),
+          const SizedBox(width: 10),
           Flexible(
-            child: Text(
-              label(message),
-              style: TextStyle(
-                fontSize: 14,
-                color: color,
-                fontStyle: opened ? FontStyle.italic : FontStyle.normal,
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'View once ${kindLabel(message.kind).toLowerCase()}',
+                  style: TextStyle(
+                    fontSize: 15,
+                    height: 20 / 15,
+                    fontWeight: FontWeight.w600,
+                    color: mine ? t.bubbleOutText : t.text,
+                  ),
+                ),
+                Text(
+                  _subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 16 / 12,
+                    color: mine ? t.bubbleOutMuted : t.textMuted,
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 8),
-          Text(time,
-              style: TextStyle(fontSize: 11, color: color.withValues(alpha: 0.7))),
         ],
       ),
     );
     // Our own message still going out, or stuck: said underneath, never on top,
     // because the bubble is too small for an overlay to leave the label legible.
-    final status = !message.mine
+    final status = !mine
         ? null
         : message.failed
             ? GestureDetector(
                 onTap: onRetry,
                 child: Text('Not sent · Tap to retry',
-                    style: TextStyle(fontSize: 11, color: Colors.red.shade400)),
+                    style: TextStyle(fontSize: 11, color: t.danger)),
               )
             : message.uploading ||
                     (message.outboxId != null && message.outboxId!.isNotEmpty)
                 ? Text('Sending…',
                     style: TextStyle(fontSize: 11, color: t.textFaint))
                 : null;
+    final Widget content;
     if (status != null) {
-      return Column(
+      content = Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -96,12 +125,18 @@ class ViewOnceBubble extends StatelessWidget {
           Padding(padding: const EdgeInsets.only(top: 3, right: 2), child: status),
         ],
       );
+    } else if (onOpen != null) {
+      content = Semantics(
+        button: true,
+        label: 'Open ${kindLabel(message.kind).toLowerCase()}, view once',
+        child: GestureDetector(onTap: onOpen, child: bubble),
+      );
+    } else {
+      content = bubble;
     }
-    if (onOpen == null) return bubble;
-    return Semantics(
-      button: true,
-      label: 'Open ${kindLabel(message.kind).toLowerCase()}, view once',
-      child: GestureDetector(onTap: onOpen, child: bubble),
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: content,
     );
   }
 }

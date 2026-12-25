@@ -10,7 +10,7 @@ buildscript {
         // Mirror the host app's versions (android/settings.gradle.kts).
         // Kotlin comes from Flutter's built-in Kotlin — no KGP classpath
         // (applying it is deprecated and will fail future Flutter builds).
-        classpath("com.android.tools.build:gradle:8.11.1")
+        classpath("com.android.tools.build:gradle:9.3.1")
     }
 }
 

@@ -165,6 +165,7 @@ void main() {
         })!,
         notifications: notif,
         handledEnvelopeIds: const {'env-1'},
+        callerNames: const {'1to1:a:b': 'bronco'},
       );
 
       expect(notif.callShows, 1);
@@ -190,7 +191,20 @@ void main() {
       expect(notif.showCalls, 0, reason: 'no generic "new message" for a call');
     });
 
-    test('a call wakeup falls back to empty caller when not mirrored', () async {
+    test('a call wakeup for an unknown conversation does not raise the full-screen ring', () async {
+      final notif = _FakeNotifications();
+      await runFcmBackgroundHandler(
+        payload: WakeupPayload.tryParse(const {
+          'envelope_id': 'env-1',
+          'conversation_id': '1to1:unknown',
+          'push_kind': 'call',
+        })!,
+        notifications: notif,
+      );
+      expect(notif.callShows, 0);
+    });
+
+    test('a call wakeup for an unknown conversation still shows a plain banner', () async {
       final notif = _FakeNotifications();
       await runFcmBackgroundHandler(
         payload: WakeupPayload.tryParse(const {
@@ -201,8 +215,7 @@ void main() {
         notifications: notif,
       );
 
-      expect(notif.callShows, 1);
-      expect(notif.lastCaller, '');
+      expect(notif.showCalls, 1);
     });
 
     test('a muted conversation suppresses the call ring too', () async {
@@ -367,6 +380,59 @@ void main() {
       expect(notif.showCalls, 0);
     });
 
+    test('a call-cancel wakeup dismisses the ring for its conversation and shows nothing',
+        () async {
+      final notif = _FakeNotifications();
+      final beacon = _FakeBeacon();
+      final cancelled = <int>[];
+      await runFcmBackgroundHandler(
+        payload: WakeupPayload.tryParse(const {
+          'envelope_id': 'env-cancel',
+          'conversation_id': '00000000-0000-0000-0000-000000000000',
+          'push_kind': 'call_cancel',
+        })!,
+        notifications: notif,
+        beacon: beacon,
+        effectiveConversationId: '1to1:a:b',
+        cancelCallRing: (id) async => cancelled.add(id),
+      );
+      expect(cancelled, ['1to1:a:b'.hashCode],
+          reason: 'the ring id is the REAL conversation id, recovered from the seal');
+      expect(notif.showCalls, 0);
+      expect(notif.callShows, 0, reason: 'a cancel must never ring');
+      expect(beacon.confirmed, isEmpty);
+    });
+
+    test('a call-cancel wakeup is not blocked by a muted chat', () async {
+      final cancelled = <int>[];
+      await runFcmBackgroundHandler(
+        payload: WakeupPayload.tryParse(const {
+          'envelope_id': 'env-cancel',
+          'conversation_id': '1to1:a:b',
+          'push_kind': 'call_cancel',
+        })!,
+        notifications: _FakeNotifications(),
+        mutedConversationIds: const {'1to1:a:b'},
+        cancelCallRing: (id) async => cancelled.add(id),
+      );
+      expect(cancelled, ['1to1:a:b'.hashCode]);
+    });
+
+    test('a failing ring dismissal is swallowed', () async {
+      await expectLater(
+        runFcmBackgroundHandler(
+          payload: WakeupPayload.tryParse(const {
+            'envelope_id': 'env-cancel',
+            'conversation_id': '1to1:a:b',
+            'push_kind': 'call_cancel',
+          })!,
+          notifications: _FakeNotifications(),
+          cancelCallRing: (_) async => throw Exception('no native channel'),
+        ),
+        completes,
+      );
+    });
+
     test('a silent control wakeup neither beacons nor notifies', () async {
       // Control/protocol envelopes (read/delivery receipt, reaction, pin, MLS
       // Welcome, access-key share) ride a 'silent' push_kind: they may wake the
@@ -479,7 +545,7 @@ void main() {
       expect(notif.callShows, 1);
     });
 
-    test('a call from an UNKNOWN peer rings but does NOT pre-warm the transport '
+    test('a call from an UNKNOWN peer does NOT pre-warm the transport '
         '(a stranger cannot make a closed device spin up Tor)', () async {
       final notif = _FakeNotifications();
       var warmed = 0;
@@ -493,7 +559,7 @@ void main() {
         warmTransport: () async => warmed++,
       );
       expect(warmed, 0, reason: 'unknown callers do not trigger the warm-up');
-      expect(notif.callShows, 1, reason: 'the ring still shows so it can be declined');
+      expect(notif.callShows, 0, reason: 'no full-screen ring for an unknown caller');
     });
 
     test('a regular message wakeup does NOT pre-warm the transport', () async {

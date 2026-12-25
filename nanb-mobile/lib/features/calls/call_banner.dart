@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../app/theme.dart';
+import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import 'call_controller.dart';
 import 'models/call_session.dart';
 import 'models/call_signal.dart';
@@ -72,9 +73,10 @@ class _CallBannerState extends State<CallBanner> {
         ? 'Unknown'
         : widget.session.peerUsername;
     final isVideo = widget.session.mediaKind == CallMediaKind.video;
+    final t = DesignTokens.of(context);
     return Material(
       key: const ValueKey('call-banner'),
-      color: const Color(0xFF2E9E5B),
+      color: t.accent,
       child: SafeArea(
         bottom: false,
         child: InkWell(
@@ -86,22 +88,22 @@ class _CallBannerState extends State<CallBanner> {
               child: Row(
                 children: [
                   Icon(isVideo ? Icons.videocam : Icons.call,
-                      size: 18, color: Colors.white),
+                      size: 18, color: t.accentOn),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       '$name · $_status',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: monoStyle(fontSize: 13, color: Colors.white),
+                      style: interStyle(fontSize: 13, color: t.accentOn),
                     ),
                   ),
                   Text('Tap to return',
-                      style: monoStyle(fontSize: 10, color: Colors.white70)),
+                      style: interStyle(fontSize: 10, color: t.accentOn)),
                   IconButton(
                     key: const ValueKey('call-banner-end'),
                     tooltip: 'End call',
-                    icon: const Icon(Icons.call_end, color: Colors.white),
+                    icon: Icon(Icons.call_end, color: t.accentOn),
                     onPressed: widget.controller.hangup,
                   ),
                 ],

@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../../core/crypto/media_cipher.dart';
 import '../media_pipeline.dart';
+import '../models/chunked_upload_session.dart';
+import 'chunked_media_uploader.dart';
 import '../models/chat_message.dart';
 import '../models/forward_marker.dart';
 import '../models/message_kind.dart';
@@ -20,6 +23,7 @@ class UploadWorker {
   UploadWorker({
     required NotifierServiceHost host,
     required MediaPipeline media,
+    required ChunkedMediaUploader chunkedUploader,
     required Future<void> Function({
       required String conversationId,
       required String outboxId,
@@ -28,13 +32,17 @@ class UploadWorker {
     }) submitOutbox,
     required Future<void> Function(String conversationId, String outboxId)
         markOutboxFailed,
+    void Function(String outboxId)? onLargeUploadDone,
   })  : _host = host,
         _media = media,
+        _chunkedUploader = chunkedUploader,
         _submitOutbox = submitOutbox,
-        _markOutboxFailed = markOutboxFailed;
+        _markOutboxFailed = markOutboxFailed,
+        _onLargeUploadDone = onLargeUploadDone;
 
   final NotifierServiceHost _host;
   final MediaPipeline _media;
+  final ChunkedMediaUploader _chunkedUploader;
   final Future<void> Function({
     required String conversationId,
     required String outboxId,
@@ -42,6 +50,10 @@ class UploadWorker {
     required List<int>? mediaBytesForCache,
   }) _submitOutbox;
   final Future<void> Function(String, String) _markOutboxFailed;
+
+  /// Called once a LARGE (chunked) upload has been fully sent, so the owner can
+  /// drop the resume state it kept for retries.
+  final void Function(String outboxId)? _onLargeUploadDone;
 
   final Map<String, List<PendingUpload>> _uploadStack = {};
   final Map<String, Future<void>> _uploadWorkers = {};
@@ -101,15 +113,30 @@ class UploadWorker {
       // isn't loaded — falls back to legacy open access, never blocking the send.
       final audience =
           _host.conversation(upload.conversationId)?.mediaAudienceAccountIds;
-      final descriptor = await _media.upload(
-        kind: upload.kind,
-        plaintext: upload.bytes,
-        mimeType: upload.mimeType,
-        filename: upload.filename,
-        waveform: upload.waveform,
-        durationMs: upload.durationMs,
-        authorizedAccountIds: audience,
-      );
+      final source = upload.source;
+      final MediaDescriptor descriptor;
+      if (source != null) {
+        // Large media: stream it from disk in chunks (never fully in memory).
+        descriptor = await _chunkedUploader.upload(
+          kind: upload.kind,
+          source: source,
+          mimeType: upload.mimeType,
+          session: upload.session ??
+              ChunkedUploadSession(key: MediaCipher.newKey()),
+          filename: upload.filename,
+          authorizedAccountIds: audience,
+        );
+      } else {
+        descriptor = await _media.upload(
+          kind: upload.kind,
+          plaintext: upload.bytes ?? const <int>[],
+          mimeType: upload.mimeType,
+          filename: upload.filename,
+          waveform: upload.waveform,
+          durationMs: upload.durationMs,
+          authorizedAccountIds: audience,
+        );
+      }
       await _attachDescriptorToOutbox(upload, descriptor);
       await _submitOutbox(
         conversationId: upload.conversationId,
@@ -124,10 +151,17 @@ class UploadWorker {
               : descriptor.toJson();
           // Forwarded media carries the same marker header as forwarded text —
           // split off before the descriptor parse on receive.
-          return upload.forwarded ? '${ForwardMarker.prefix}$body' : body;
+          final withFwd =
+              upload.forwarded ? '${ForwardMarker.prefix}$body' : body;
+          final reply = upload.replyRef;
+          return reply == null ? withFwd : '${reply.encodePrefix()}$withFwd';
         },
         mediaBytesForCache: upload.bytes,
       );
+      if (source != null) {
+        _onLargeUploadDone?.call(upload.outboxId);
+        await source.release();
+      }
     } catch (e) {
       // Background task — no caller to throw to; the bubble surfaces failure via
       // the `failed` flag + retry affordance. Log the cause so upload failures

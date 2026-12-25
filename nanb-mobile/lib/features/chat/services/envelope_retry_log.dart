@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../../../core/secure_storage/secure_storage.dart';
@@ -32,10 +33,11 @@ class EnvelopeRetryLog {
 
   static const String storageKey = 'receive.envelope_failures';
 
-  /// Enough to cover a large poison backlog without letting the map grow
-  /// without bound. Oldest-inserted entries are evicted first; an evicted
-  /// envelope simply starts counting again.
-  static const int _defaultMaxEntries = 500;
+  /// The server's per-device mailbox cap. A smaller map thrashes when the
+  /// backlog is larger than it: every count is evicted before the next drain
+  /// reaches that envelope again, so nothing is ever dropped. Oldest-inserted
+  /// entries are evicted first.
+  static const int _defaultMaxEntries = 5000;
 
   /// envelopeId -> consecutive failures. Insertion-ordered (Dart Map), so
   /// eviction drops the oldest.
@@ -54,8 +56,17 @@ class EnvelopeRetryLog {
   /// the third reconnect, not the fifth.
   void beginPass() => _countedThisPass = <String>{};
 
-  /// Ends the pass started by [beginPass].
-  void endPass() => _countedThisPass = null;
+  /// Ends the pass started by [beginPass] and saves what it counted.
+  void endPass() {
+    _countedThisPass = null;
+    _unsaved = 0;
+    if (_dirty) unawaited(_flush());
+  }
+
+  /// Within a pass, how many new counts may wait before they are saved. A kill
+  /// loses at most this many, which only delays a drop.
+  static const int _passFlushInterval = 50;
+  int _unsaved = 0;
 
   /// Total failures recorded this session — lets a caller report how many
   /// envelopes failed SILENTLY inside the receivers, which the catchup drain
@@ -79,7 +90,10 @@ class EnvelopeRetryLog {
       _counts.remove(_counts.keys.first);
     }
     _dirty = true;
-    await _flush();
+    if (pass == null || ++_unsaved >= _passFlushInterval) {
+      _unsaved = 0;
+      await _flush();
+    }
     return n;
   }
 

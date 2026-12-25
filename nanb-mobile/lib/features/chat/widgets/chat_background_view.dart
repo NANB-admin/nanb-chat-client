@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../../app/design_tokens.dart';
 import '../../settings/models/chat_background.dart';
 import '../../settings/models/chat_pattern.dart';
 import 'chat_pattern_painter.dart';
@@ -25,6 +26,9 @@ class ChatBackgroundView extends StatelessWidget {
   /// gradient and read as lighter highlights on it.
   static Color _ink(ChatPattern pattern, bool dark) {
     switch (pattern) {
+      case ChatPattern.microDots:
+        final t = dark ? DesignTokens.dark : DesignTokens.light;
+        return t.text.withValues(alpha: .09);
       case ChatPattern.nanb:
       case ChatPattern.doodles:
         return (dark ? Colors.white : Colors.black).withValues(alpha: .07);
@@ -83,7 +87,7 @@ class ChatBackgroundView extends StatelessWidget {
     if (backdrop == null) return child;
     return Stack(
       fit: StackFit.expand,
-      children: [Positioned.fill(child: backdrop), child],
+      children: [Positioned.fill(child: ClipRect(child: backdrop)), child],
     );
   }
 }

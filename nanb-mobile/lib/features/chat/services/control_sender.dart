@@ -193,7 +193,7 @@ class ControlSender {
               toDeviceId: toDeviceId)
           : [live.peerDeviceId];
       final recipients = live.kind == ConversationKind.group
-          ? _groupRecipients(live, session?.deviceId)
+          ? _groupRecipients(live, session?.deviceId, onlyDeviceId: toDeviceId)
           : [
               for (final id in targets)
                 (accountId: live.peerAccountId, deviceId: id),
@@ -225,7 +225,8 @@ class ControlSender {
       }
       if (migResult.newMode == CryptoMode.mls &&
           live.cryptoMode == CryptoMode.ratchet) {
-        final migrated = live.copyWith(cryptoMode: CryptoMode.mls);
+        final migrated = (_host.conversation(conversationId) ?? live)
+            .copyWith(cryptoMode: CryptoMode.mls);
         _host.setConversation(conversationId, migrated);
         await _host.db.upsertConversation(migrated);
         await _host.db.deleteConversationCryptoState(conversationId);
@@ -256,11 +257,16 @@ class ControlSender {
   }
 
   /// Every member device of [group] except this one.
+  /// [onlyDeviceId] narrows it to that one member device (directed call
+  /// signalling); it is still never this device.
   List<({String accountId, String deviceId})> _groupRecipients(
-          Conversation group, String? myDeviceId) =>
+          Conversation group, String? myDeviceId, {String? onlyDeviceId}) =>
       [
         for (final m in group.members)
-          if (m.deviceId != myDeviceId)
+          if (m.deviceId != myDeviceId &&
+              (onlyDeviceId == null ||
+                  onlyDeviceId.isEmpty ||
+                  m.deviceId == onlyDeviceId))
             (accountId: m.accountId, deviceId: m.deviceId),
       ];
 
@@ -278,15 +284,21 @@ class ControlSender {
   /// peer) — self-syncs a decision/reaction/pin so a linked device converges.
   /// No-op on a single-device account.
   ///
+  /// [toDeviceId] narrows it to one of those devices.
+  ///
   /// [onSealed] fires once the body is ENCRYPTED on an MLS conversation (the
   /// live group is no longer needed) while the submits are still ahead.
   Future<void> sendSelfControl(String conversationId, String body,
-      {void Function()? onSealed}) async {
+      {void Function()? onSealed,
+      String pushKind = PushKind.silent,
+      String? toDeviceId}) async {
     final session = await _sessions.current();
     if (session == null) return;
     final myOthers = (await _deviceCache.myDevices())
-        .where(
-            (d) => d.deviceId != session.deviceId && d.x25519PubKey.isNotEmpty)
+        .where((d) =>
+            d.deviceId != session.deviceId &&
+            d.x25519PubKey.isNotEmpty &&
+            (toDeviceId == null || d.deviceId == toDeviceId))
         .toList();
     if (myOthers.isEmpty) return;
     if (_host.conversation(conversationId) == null) return;
@@ -306,8 +318,9 @@ class ControlSender {
                 recipientAccountId: session.accountId,
                 recipientDeviceId: d.deviceId,
                 ciphertext: ct,
-                // Self-sync of a control event — must not buzz my own device.
-                pushKind: PushKind.silent,
+                // Self-sync of a control event — must not buzz my own device
+                // (silent), unless the caller asked for a specific kind.
+                pushKind: pushKind,
               ));
             } catch (e) {
               debugPrint('self-control to ${d.deviceId} failed: $e');
@@ -328,7 +341,7 @@ class ControlSender {
         ];
         try {
           await _ratchetCore.fanout(conversationId, body, targets,
-              pushKind: PushKind.silent);
+              pushKind: pushKind);
         } catch (e) {
           debugPrint('self-control ratchet fanout failed: $e');
         }

@@ -9,7 +9,9 @@ import 'mls_error_mapper.dart';
 import 'mls_exceptions.dart';
 import 'mls_seeded_bridge.dart';
 import 'mls_store_key.dart';
+import 'models/buffered_mls_message.dart';
 import 'models/nanb_add_member_result_js.dart';
+import 'models/nanb_buffered_message_js.dart';
 import 'nanb_mls_js.dart';
 
 /// Browser MLS implementation: Wire CoreCrypto compiled to WASM
@@ -205,6 +207,13 @@ class CryptoBridgeWeb implements CryptoBridge, MlsSeededBridge {
           selfRemoved: r.selfRemoved,
           newEpoch: r.newEpoch,
           senderClientId: r.senderClientId,
+          buffered: [
+            for (final b in r.buffered?.toDart ?? const <NanbBufferedMessageJs>[])
+              BufferedMlsMessage(
+                plaintext: b.plaintext?.toDart,
+                senderClientId: b.senderClientId,
+              ),
+          ],
         );
       });
 

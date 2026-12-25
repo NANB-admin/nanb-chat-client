@@ -27,6 +27,7 @@ import 'package:nanb_chat/features/chat/models/conversation.dart';
 import 'package:nanb_chat/features/chat/models/conversation_kind.dart';
 import 'package:nanb_chat/features/chat/models/crypto_mode.dart';
 import 'package:nanb_chat/features/chat/models/group_member.dart';
+import 'package:nanb_chat/features/chat/models/message_control.dart';
 import 'package:nanb_chat/features/chat/models/message_kind.dart';
 import 'package:nanb_chat/features/chat/models/system_event.dart';
 import 'package:nanb_chat/features/chat/pending_upload_staging.dart';
@@ -363,7 +364,7 @@ class _FakeSupervisor extends ChangeNotifier implements WsReconnectSupervisor {
   void forceReconnect({String source = 'unknown'}) {}
 
   @override
-  Future<void> verifyConnectionOrReconnect() async {}
+  Future<void> verifyConnectionOrReconnect({Duration? backgroundedFor}) async {}
 
   @override
   void dispose() {
@@ -424,6 +425,18 @@ const _selfMember = GroupMember(
   isAdmin: true,
   isSelf: true,
 );
+
+extension on GroupMember {
+  GroupMember asAdmin() => GroupMember(
+        accountId: accountId,
+        username: username,
+        deviceId: deviceId,
+        identityPubKey: identityPubKey,
+        x25519PubKey: x25519PubKey,
+        isAdmin: true,
+        isSelf: isSelf,
+      );
+}
 
 /// Group conversation with self + @a + @b, already migrated to MLS.
 Conversation _groupConvo() => Conversation(
@@ -539,31 +552,32 @@ void main() {
   });
 
   group('deleting a group leaves it', () {
-    test('removes our own device leaf from the MLS group', () async {
+    test('commits no removal of its own, which MLS forbids', () async {
       await notifier.deleteConversation(_groupId);
 
-      expect(fakeBridge.removeMemberCalls, ['self-device-id']);
+      expect(fakeBridge.removeMemberCalls, isEmpty);
     });
 
-    test('fans the leave Commit to every other member device', () async {
+    test('tells every other member device', () async {
       await notifier.deleteConversation(_groupId);
-      // The Commits are minted inline but shipped detached, so the local
-      // delete never blocks on the network — let that fan-out drain.
+      // The notices are sent detached, so the local delete never blocks on
+      // the network — let that fan-out drain.
       await pumpEventQueue();
 
-      final commits = fakeApi.submittedMessages
-          .where((p) => p.envelopeType == EnvelopeType.mlsHandshake)
+      final notices = fakeApi.submittedMessages
+          .where((p) =>
+              MessageControl.tryDecode(utf8.decode(p.ciphertext))
+                  ?.isGroupLeave ??
+              false)
+          .map((p) => p.recipientDeviceId)
           .toList();
-      expect(
-        commits.map((p) => p.recipientDeviceId).toList(),
-        ['dev-a', 'dev-b'],
-      );
+      expect(notices, ['dev-a', 'dev-b']);
     });
 
-    test('still deletes locally when the leave Commit cannot be produced',
+    test('still deletes locally when the members cannot be told',
         () async {
       fakeBridge.replaceGroupError = null;
-      final failing = _ThrowingRemoveMemberCrypto();
+      final failing = _ThrowingEncryptCrypto();
       final localNotifier = ConversationsNotifier(
         apiClient: fakeApi,
         wsClient: ws,
@@ -684,8 +698,13 @@ void main() {
       expect(convo.members.any((m) => m.isSelf), isTrue);
     });
 
-    test('a group_info that includes this device still replaces the roster',
+    test('a group_info from an admin that includes this device replaces the roster',
         () async {
+      notifier.seed(_groupConvo().copyWith(members: [
+        _selfMember,
+        _peer('@a', 'dev-a').asAdmin(),
+        _peer('@b', 'dev-b'),
+      ]));
       await notifier.handleEnvelopeForTest(_envelope(
         envelopeId: 'env-roster',
         type: EnvelopeType.mlsApplication,
@@ -695,6 +714,19 @@ void main() {
       final convo = notifier.byId(_groupId)!;
       expect(convo.members.map((m) => m.deviceId).toList(),
           ['self-device-id', 'dev-a']);
+    });
+
+    test('a group_info from a non-admin member cannot drop other members',
+        () async {
+      await notifier.handleEnvelopeForTest(_envelope(
+        envelopeId: 'env-roster',
+        type: EnvelopeType.mlsApplication,
+        ciphertext: _groupInfoCiphertext([_selfMember, _peer('@a', 'dev-a')]),
+      ));
+
+      final convo = notifier.byId(_groupId)!;
+      expect(convo.members.map((m) => m.deviceId).toList(),
+          ['self-device-id', 'dev-a', 'dev-b']);
     });
   });
 
@@ -740,13 +772,13 @@ void main() {
   });
 }
 
-/// A bridge whose `removeMember` always fails — the offline / dead-group case
-/// where a leave Commit can't be produced at all.
-class _ThrowingRemoveMemberCrypto extends _RecordingCrypto {
+/// A bridge that cannot encrypt for the group — the dead-group case where no
+/// leave notice can be produced at all.
+class _ThrowingEncryptCrypto extends _RecordingCrypto {
   @override
-  Future<List<int>> removeMember({
+  Future<List<int>> encrypt({
     required String groupId,
-    required String targetDeviceId,
+    required List<int> plaintext,
   }) async =>
       throw const MlsUnknownGroupException('no such conversation');
 }

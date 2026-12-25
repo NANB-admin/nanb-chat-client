@@ -2,6 +2,7 @@ import 'package:nanb_chat/core/db/app_database.dart';
 import 'package:nanb_chat/features/chat/models/chat_message.dart';
 import 'package:nanb_chat/features/chat/models/conversation.dart';
 import 'package:nanb_chat/features/chat/models/conversation_kind.dart';
+import 'package:nanb_chat/features/chat/models/topic_filter.dart';
 import 'package:nanb_chat/features/chat/services/notifier_service_host.dart';
 
 const stateConvoId = '1to1:a:b';
@@ -21,7 +22,7 @@ class StateFakeDb implements AppDatabase {
 
   @override
   Future<List<ChatMessage>> loadMessages(String conversationId,
-      {required int limit, int? beforeServerTsMs}) async {
+      {required int limit, int? beforeServerTsMs, TopicFilter? topic}) async {
     final all = rows
         .where((m) =>
             beforeServerTsMs == null ||

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
 import '../models/chat_message.dart';
+import 'delivery_tick.dart';
+import 'message_bubble.dart';
 
 /// WhatsApp-style delivery ticks for one of MY outgoing messages:
 ///   * a clock while the send is pending / a media upload is in flight,
@@ -37,16 +39,17 @@ class MessageStatusTicks extends StatelessWidget {
     }
     // Not yet server-acked (still has an outbox id) → optimistic single ✓.
     final acked = message.outboxId == null || message.outboxId!.isEmpty;
-    if (!acked) {
-      return Icon(Icons.check, size: size, color: t.textFaint);
-    }
-    switch (message.deliveryStatus) {
-      case MessageDeliveryStatus.sent:
-        return Icon(Icons.check, size: size, color: t.textFaint);
-      case MessageDeliveryStatus.delivered:
-        return Icon(Icons.done_all, size: size, color: t.textFaint);
-      case MessageDeliveryStatus.read:
-        return Icon(Icons.done_all, size: size, color: t.accent);
-    }
+    return DeliveryTick(
+      status: !acked
+          ? BubbleStatus.sent
+          : switch (message.deliveryStatus) {
+              MessageDeliveryStatus.sent => BubbleStatus.sent,
+              MessageDeliveryStatus.delivered => BubbleStatus.delivered,
+              MessageDeliveryStatus.read => BubbleStatus.read,
+            },
+      mutedColor: t.textFaint,
+      readColor: t.accent,
+      size: size,
+    );
   }
 }

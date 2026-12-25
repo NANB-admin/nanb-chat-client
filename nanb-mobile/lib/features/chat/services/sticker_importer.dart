@@ -4,6 +4,7 @@ import 'package:archive/archive.dart';
 
 import '../models/sticker_import_file.dart';
 import '../models/sticker_import_result.dart';
+import '../models/sticker_too_large_exception.dart';
 import 'sticker_collector.dart';
 
 /// Imports stickers from outside the app: loose image files and the sticker
@@ -34,6 +35,7 @@ class StickerImporter {
   Future<StickerImportResult> import(List<StickerImportFile> files) async {
     var added = 0;
     var skipped = 0;
+    var tooLarge = 0;
     for (final file in files) {
       final ext = _extension(file.name);
       final entries = <StickerImportFile>[];
@@ -48,21 +50,30 @@ class StickerImporter {
         entries.add(file);
       }
       for (final entry in entries) {
-        if (added >= maxStickers) return StickerImportResult(added: added, skipped: skipped + 1);
+        if (added >= maxStickers) {
+          return StickerImportResult(
+              added: added, skipped: skipped + 1, tooLarge: tooLarge);
+        }
         final mime = _imageMimes[_extension(entry.name)];
         if (mime == null || _isTrayIcon(entry.name)) {
           skipped++;
           continue;
         }
-        final saved = await _collector.addFromBytes(entry.bytes, mime);
-        if (saved == null) {
+        try {
+          final saved = await _collector.addFromBytes(entry.bytes, mime);
+          if (saved == null) {
+            skipped++;
+          } else {
+            added++;
+          }
+        } on StickerTooLargeException {
           skipped++;
-        } else {
-          added++;
+          tooLarge++;
         }
       }
     }
-    return StickerImportResult(added: added, skipped: skipped);
+    return StickerImportResult(
+        added: added, skipped: skipped, tooLarge: tooLarge);
   }
 
   /// Image entries of a zip-style bundle, or null when it isn't a readable

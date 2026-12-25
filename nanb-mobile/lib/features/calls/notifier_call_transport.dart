@@ -1,3 +1,4 @@
+import '../../core/push/push_kind.dart';
 import '../chat/conversations_notifier.dart';
 import '../chat/models/conversation.dart';
 import '../onboarding/session_repository.dart';
@@ -41,10 +42,15 @@ class NotifierCallTransport implements CallTransport {
     final conversationId = await _conversationId(toAccountId);
     if (conversationId == null) return;
     await _notifier().sendCallSignal(conversationId, signal,
-        pushKind: pushKind,
+        pushKind: pushKind ?? _stopRingKind(signal),
         toDeviceId: toDeviceId,
         allPeerDevices: allPeerDevices);
   }
+
+  /// A "stop ringing" signal wakes a closed/backgrounded device so it can
+  /// dismiss the ring it is still showing; every other signal rides silent.
+  static String? _stopRingKind(CallSignal signal) =>
+      signal.type == CallSignalType.cancel ? PushKind.callCancel : null;
 
   @override
   Future<void> sendInvite({
@@ -76,6 +82,7 @@ class NotifierCallTransport implements CallTransport {
   }) async {
     final conversationId = await _conversationId(peerAccountId);
     if (conversationId == null) return;
-    await _notifier().sendSelfControl(conversationId, signal.encode());
+    await _notifier().sendSelfControl(conversationId, signal.encode(),
+        pushKind: _stopRingKind(signal) ?? PushKind.silent);
   }
 }

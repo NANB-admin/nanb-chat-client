@@ -5,6 +5,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../app/design_tokens.dart';
+import '../../../app/widgets/app_sheet.dart';
+import '../../../app/widgets/sheet_primary_button.dart';
 import '../../../core/platform/secure_screen.dart';
 import '../models/message_kind.dart';
 import '../models/view_once_content.dart';
@@ -15,16 +18,23 @@ import '../voice/voice_player_controller.dart';
 /// screen recording are blocked while it's open, and whatever it wrote to disk
 /// (a video has to be a file to play) is deleted on close.
 class ViewOnceViewer extends StatefulWidget {
-  const ViewOnceViewer({super.key, required this.content});
+  const ViewOnceViewer({
+    super.key,
+    required this.content,
+    this.voiceController = VoicePlayerController.new,
+  });
 
   final ViewOnceContent content;
 
+  /// Makes the player for a voice note. Tests pass one with a fake player.
+  final VoicePlayerController Function() voiceController;
+
   static Future<void> open(BuildContext context, ViewOnceContent content) {
-    return Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (_) => ViewOnceViewer(content: content),
-      ),
+    return showAppSheet<void>(
+      context,
+      // Panning a zoomed photo must not swipe away the only look at it.
+      enableDrag: content.kind != MessageKind.image,
+      builder: (_) => ViewOnceViewer(content: content),
     );
   }
 
@@ -77,7 +87,7 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> {
 
   Future<void> _loadVoice(List<int> bytes) async {
     try {
-      final c = VoicePlayerController();
+      final c = widget.voiceController();
       await c.load(bytes);
       if (!mounted) {
         await c.dispose();
@@ -121,12 +131,28 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> {
         return ListenableBuilder(
           listenable: p,
           builder: (_, _) => Center(
-            child: IconButton(
-              iconSize: 64,
-              color: Colors.white,
-              tooltip: p.isPlaying ? 'Pause' : 'Play',
-              icon: Icon(p.isPlaying ? Icons.pause_circle : Icons.play_circle),
-              onPressed: p.toggle,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  iconSize: 64,
+                  color: DesignTokens.of(context).accent,
+                  tooltip: p.isPlaying ? 'Pause' : 'Play',
+                  icon: Icon(
+                      p.isPlaying ? Icons.pause_circle : Icons.play_circle),
+                  onPressed: p.toggle,
+                ),
+                // Drag to rewind or skip ahead.
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Slider(
+                    value: p.progress,
+                    onChanged: p.seekToFraction,
+                  ),
+                ),
+                Text(p.durationLabel,
+                    style: TextStyle(color: DesignTokens.of(context).textMuted)),
+              ],
             ),
           ),
         );
@@ -137,49 +163,58 @@ class _ViewOnceViewerState extends State<ViewOnceViewer> {
 
   Widget _centredText(String text) => Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(16),
           child: Text(text,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 20)),
+              style: TextStyle(
+                  color: DesignTokens.of(context).text, fontSize: 20)),
         ),
       );
 
   @override
   Widget build(BuildContext context) {
-    final caption = widget.content.kind == MessageKind.text
-        ? ''
-        : widget.content.text;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
+    final t = DesignTokens.of(context);
+    final kind = widget.content.kind;
+    final noun = switch (kind) {
+      MessageKind.image => 'photo',
+      MessageKind.video => 'video',
+      MessageKind.voice => 'voice message',
+      _ => 'message',
+    };
+    final caption = kind == MessageKind.text ? '' : widget.content.text;
+    final tall = kind == MessageKind.image || kind == MessageKind.video;
+    return AppSheet(
+      title: 'View once $noun',
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Positioned.fill(child: _body()),
-          if (caption.isNotEmpty)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 32,
-              child: Text(caption,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white, fontSize: 15)),
-            ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Close',
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text('View once',
-                      style: TextStyle(color: Colors.white70, fontSize: 14)),
-                ],
+          Text(
+            "This $noun won't be available in the conversation after you close "
+            'it.',
+            style: TextStyle(fontSize: 14, height: 1.5, color: t.textMuted),
+          ),
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: ColoredBox(
+              color: t.sunken,
+              child: SizedBox(
+                height: MediaQuery.sizeOf(context).height * (tall ? 0.5 : 0.25),
+                child: _body(),
               ),
             ),
+          ),
+          if (caption.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(caption,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: t.text, fontSize: 15)),
+          ],
+          const SizedBox(height: 16),
+          SheetPrimaryButton(
+            label: 'Done',
+            onPressed: () => Navigator.of(context).maybePop(),
           ),
         ],
       ),

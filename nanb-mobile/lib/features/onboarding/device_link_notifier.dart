@@ -4,6 +4,7 @@ import '../../core/crypto/crypto_bridge.dart';
 import '../../core/models/device_kind.dart';
 import '../../core/models/jwt_session.dart';
 import '../../core/network/api_client.dart';
+import '../chat/services/history_expectation_store.dart';
 import 'device_link_payload.dart';
 import 'session_repository.dart';
 
@@ -33,13 +34,16 @@ class DeviceLinkNotifier {
     required ApiClient apiClient,
     required CryptoBridge crypto,
     required SessionRepository sessions,
-  })  : _api = apiClient,
+    HistoryExpectationStore? historyExpectation,
+  })  : _historyExpectation = historyExpectation,
+        _api = apiClient,
         _crypto = crypto,
         _sessions = sessions;
 
   final ApiClient _api;
   final CryptoBridge _crypto;
   final SessionRepository _sessions;
+  final HistoryExpectationStore? _historyExpectation;
 
   // ─── Primary device ───────────────────────────────────────────────────────
 
@@ -113,6 +117,20 @@ class DeviceLinkNotifier {
       throw const IncompleteLinkException('local device identity missing');
     }
 
+    // A NEW device id needs a NEW MLS client. The store is named after this
+    // identity, which a re-link reuses (see [prepareNewDevice]), so it would
+    // reopen the previous link's store, whose client carries the OLD, revoked
+    // device id: every package this device published, and so its leaf in every
+    // group, then named a dead device, and the other devices addressed that
+    // instead (seen 2026-11-08: the web never got the Pixel's messages).
+    // Nothing in it is any use to the new device id.
+    try {
+      await _crypto.mlsWipe();
+    } catch (e) {
+      // ignore: avoid_print
+      print('link: MLS store wipe failed: $e');
+    }
+
     // Open the CoreCrypto store now that the identity seed is on disk.
     // BEST-EFFORT for the same reason as sign-up/restore: a store that won't
     // open must not fail the link. The MLS block further down already treats
@@ -145,6 +163,8 @@ class DeviceLinkNotifier {
       jwt: issued.jwt,
       username: username,
     );
+    // The device that approved this link sends its chats over.
+    await _historyExpectation?.expect();
     await _sessions.save(session);
 
     // Best-effort: register MLS + seed our own KeyPackage pool so peers can

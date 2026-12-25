@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/crypto/batch_seal_opener.dart';
 import '../../core/crypto/conversation_crypto_state.dart';
 import '../../core/crypto/crypto_bridge.dart';
 import '../../core/crypto/delivered_receipt.dart';
@@ -18,6 +19,8 @@ import '../../core/models/envelope.dart' as wire;
 import '../../core/models/jwt_session.dart';
 import '../../core/models/report_reason.dart';
 import '../../core/network/api_client.dart';
+import '../../core/network/own_device_key_package_claimer.dart';
+import '../../core/network/startup_timeline.dart';
 import '../../core/network/connection_state.dart';
 import '../../core/network/transient_retry.dart';
 import '../../core/network/ws_client.dart';
@@ -31,13 +34,21 @@ import '../../core/push/local_notifications.dart';
 import '../../core/push/push_kind.dart';
 import '../../core/push/sealed_delivered_receipt.dart';
 import '../onboarding/session_repository.dart';
+import '../../core/crypto/media_cipher.dart';
 import 'media_pipeline.dart';
 import 'mls_migrator.dart';
 import 'pending_upload_staging.dart';
 import 'video/video_thumbnail_loader.dart';
+import 'models/extension_header.dart';
+import 'models/topic_placement.dart';
 import 'models/shared_content.dart';
+import 'services/topic_service.dart';
+import 'services/topic_unread_service.dart';
 import 'services/shared_content_loader.dart';
 import 'models/catchup_timing.dart';
+import 'models/receive_phase.dart';
+import 'services/receive_phase_clock.dart';
+import 'services/sealed_prefetcher.dart';
 import 'models/chat_message.dart';
 import 'models/client_msg_id_header.dart';
 import 'models/conversation.dart';
@@ -48,18 +59,26 @@ import 'models/conversation_kind.dart';
 import 'models/crypto_mode.dart';
 import 'models/forward_marker.dart';
 import 'models/group_member.dart';
+import 'models/group_roster_decision.dart';
 import 'models/member_seed.dart';
 import 'models/history_backfill.dart';
 import 'models/message_control.dart';
 import 'models/privacy_header.dart';
 import 'models/reply_ref.dart';
+import 'models/chunked_upload_session.dart';
 import 'models/pending_upload.dart';
+import 'services/contact_book.dart';
+import 'services/contact_record_store.dart';
+import 'services/deleted_message_log.dart';
 import 'models/ttl_header.dart';
 import 'models/message_kind.dart';
 import 'models/system_event.dart';
 import 'services/call_signaling_service.dart';
 import 'models/chat_background_override.dart';
 import 'services/conversation_delete_sync_service.dart';
+import 'services/history_auto_request_service.dart';
+import 'services/history_expectation_store.dart';
+import 'services/history_sync_service.dart';
 import 'services/conversation_settings_service.dart';
 import 'services/conversation_state_applier.dart';
 import 'services/conversation_state_store.dart';
@@ -68,15 +87,43 @@ import 'services/control_receiver.dart';
 import 'services/control_sender.dart';
 import 'services/device_cache.dart';
 import 'services/envelope_retry_log.dart';
+import 'services/dead_member_finder.dart';
+import 'services/fanout_leg_refresher.dart';
+import 'services/fanout_leg_retry.dart';
+import 'services/inbound_wipe_barrier.dart';
+import 'services/live_envelope_gate.dart';
+import 'services/durable_ack_sender.dart';
+import 'services/interrupted_decrypt_log.dart';
+import 'services/lost_message_recovery.dart';
+import '../../core/db/durable_writes.dart';
+import 'services/pending_fanout_store.dart';
 import 'services/processed_envelope_log.dart';
 import 'services/disappearing_sweep.dart';
+import 'services/ack_batcher.dart';
+import 'services/delivered_receipt_batcher.dart';
+import 'services/delivered_receipt_reconfirmer.dart';
+import 'services/delivered_receipt_watermark_store.dart';
 import 'services/key_package_replenisher.dart';
+import 'services/own_device_key_package_pool.dart';
+import 'models/own_device_sync_progress.dart';
+import 'models/pending_own_device_add.dart';
 import 'services/account_deletion_notice.dart';
 import 'services/view_once_service.dart';
 import 'services/own_device_gap_finder.dart';
 import 'services/visible_payload.dart';
 import 'services/group_manager.dart';
+import 'services/group_member_directory.dart';
+import 'services/group_roster_authority.dart';
+import 'services/sealed_inner_type_policy.dart';
+import 'services/chunked_media_downloader.dart';
+import 'services/chunked_media_uploader.dart';
 import 'services/media_cache.dart';
+import 'services/media_chunk_source.dart';
+import 'services/chunk_range_reader.dart';
+import 'services/local_media_stream_server.dart';
+import 'services/media_file_resolver.dart';
+import '../../core/platform/web_media_stream.dart';
+import 'services/media_object_url_resolver.dart';
 import 'services/message_appender.dart';
 import 'services/mls_receiver.dart';
 import 'services/notifier_service_host.dart';
@@ -91,7 +138,9 @@ import 'services/request_decision_service.dart';
 import 'services/sealed_sender.dart';
 import 'services/share_send_target.dart';
 import 'services/sticker_marker.dart';
+import 'services/sticker_sync_service.dart';
 import 'services/temp_media_store.dart';
+import 'services/user_sticker_store.dart';
 import 'services/transport_receipt_log.dart';
 import 'services/group_established_log.dart';
 import 'services/group_recovery_service.dart';
@@ -99,10 +148,15 @@ import 'services/rebuild_throttle.dart';
 import 'services/resend_ledger.dart';
 import 'services/typing_service.dart';
 import 'services/unconfirmed_message_resender.dart';
+import 'services/incoming_chime.dart';
 import 'services/upload_worker.dart';
 import '../calls/models/call_signal.dart';
 import 'services/delete_sync_service.dart';
 import 'services/group_avatar_service.dart';
+import 'services/group_departure_service.dart';
+import 'services/group_departure_store.dart';
+import 'services/group_leaf_remover.dart';
+import 'services/group_leave_announcer.dart';
 import 'services/group_disband_service.dart';
 import 'services/link_preview_service.dart';
 import 'services/message_edit_service.dart';
@@ -132,18 +186,29 @@ class ConversationsNotifier extends ChangeNotifier
     required VideoThumbnailLoader videoThumbnailLoader,
     required PendingUploadStaging pendingUploadStaging,
     TempMediaStore? tempMediaStore,
+    /// The user's own stickers, shared with their other devices. Optional: no
+    /// store, no sticker sync.
+    UserStickerStore? stickerStore,
+    /// Large (chunked) media transport. Optional: defaults to the real ones built
+    /// on [apiClient]; tests inject fakes.
+    ChunkedMediaUploader? chunkedUploader,
+    ChunkedMediaDownloader? chunkedDownloader,
     Duration? Function()? ttlProvider,
     ({bool screenshots, bool forwarding}) Function()? privacyFlagsProvider,
     bool Function()? readReceiptsEnabledProvider,
+    bool Function()? typingIndicatorsEnabledProvider,
     LinkPreviewSource? Function()? linkPreviewSource,
     LocalNotifications? localNotifications,
+    IncomingChime? incomingChime,
     Future<void> Function(Duration)? submitRetryDelay,
   })  : _submitRetry = TransientRetry(delay: submitRetryDelay),
         _ttlProvider = ttlProvider,
         _privacyFlagsProvider = privacyFlagsProvider,
         _readReceiptsEnabledProvider = readReceiptsEnabledProvider,
+        _typingIndicatorsEnabledProvider = typingIndicatorsEnabledProvider,
         _linkPreviewSource = linkPreviewSource,
         _localNotifications = localNotifications,
+        _incomingChime = incomingChime,
         _api = apiClient,
         _ws = wsClient,
         _supervisor = supervisor,
@@ -157,6 +222,9 @@ class ConversationsNotifier extends ChangeNotifier
         _notificationPermissionGate = notificationPermissionGate,
         _videoThumbnailLoader = videoThumbnailLoader,
         _pendingUploadStaging = pendingUploadStaging,
+        _chunkedUploaderOverride = chunkedUploader,
+        _chunkedDownloaderOverride = chunkedDownloader,
+        _stickerStore = stickerStore,
         // Defaults to a no-op in-memory store so unit tests that don't wire one
         // never touch a real temp dir; production injects TempMediaStoreImpl.
         _tempMediaStore = tempMediaStore ?? TempMediaStoreInMemory();
@@ -192,7 +260,9 @@ class ConversationsNotifier extends ChangeNotifier
   final VideoThumbnailLoader _videoThumbnailLoader;
   final PendingUploadStaging _pendingUploadStaging;
   final TempMediaStore _tempMediaStore;
+  final UserStickerStore? _stickerStore;
   final LocalNotifications? _localNotifications;
+  final IncomingChime? _incomingChime;
 
   /// Whether the app is currently foregrounded. Set by [AppLifecycleObserver]
   /// (resumed → true, paused/hidden → false). When false, an inbound message
@@ -200,7 +270,20 @@ class ConversationsNotifier extends ChangeNotifier
   /// background isolate only runs when the server pushes an OFFLINE device, but
   /// the socket is kept alive across backgrounding, so FCM never fires. Default
   /// true so messages in tests / before the first lifecycle event don't notify.
-  bool appInForeground = true;
+  bool get appInForeground => _appInForeground;
+  bool _appInForeground = true;
+
+  /// Coming back to the foreground catches up on what arrived while away: the
+  /// open thread (if any) was deliberately left unread in the background (see
+  /// the chat thread screen), so read it now that the user can actually see it.
+  set appInForeground(bool value) {
+    final resumed = value && !_appInForeground;
+    _appInForeground = value;
+    final open = _openConversationId;
+    if (resumed && open != null) {
+      unawaited(Future<void>(() => markRead(open)));
+    }
+  }
 
   /// The conversation whose thread is currently on screen, or null. Set by the
   /// chat thread screen on open/close. With [appInForeground], it suppresses an
@@ -216,6 +299,24 @@ class ConversationsNotifier extends ChangeNotifier
     if (conversationId != null) {
       unawaited(_localNotifications?.cancel(conversationId.hashCode) ??
           Future<void>.value());
+    }
+  }
+
+  /// What the server stores as `conversation_id` for a sealed envelope, and so
+  /// what a background wakeup banner is keyed on (one shared bucket).
+  static const String _sealedSentinelConversationId =
+      '00000000-0000-0000-0000-000000000000';
+
+  /// Another of our devices read [conversationId] up to its newest message:
+  /// dismiss the banner here. The shared sealed-wakeup banner is only cleared
+  /// once NO conversation has unread left, so reading one chat never hides
+  /// another chat's pending notification.
+  void _dismissNotificationsForRead(String conversationId) {
+    final notifications = _localNotifications;
+    if (notifications == null) return;
+    unawaited(notifications.cancel(conversationId.hashCode));
+    if (_byId.values.every((c) => c.unreadCount == 0)) {
+      unawaited(notifications.cancel(_sealedSentinelConversationId.hashCode));
     }
   }
 
@@ -240,6 +341,10 @@ class ConversationsNotifier extends ChangeNotifier
   /// Reads the user's "send read receipts" preference at read time. Null (tests
   /// / not wired) → enabled, preserving the always-on default behaviour.
   final bool Function()? _readReceiptsEnabledProvider;
+
+  /// Reads the user's "send typing indicators" preference at use time. Null
+  /// (tests / not wired) → enabled, the default.
+  final bool Function()? _typingIndicatorsEnabledProvider;
 
   /// Supplies the function that builds a link's preview card, or null while
   /// previews are off / have no safe (Tor) route. Read at use time so a settings
@@ -272,8 +377,8 @@ class ConversationsNotifier extends ChangeNotifier
 
   /// Bounded mirror of consumed envelope ids, read by the FCM background
   /// isolate so it never raises a banner for a message already shown.
-  late final HandledEnvelopeLog _handledEnvelopes =
-      HandledEnvelopeLog(storage: _secureStorage);
+  late final HandledEnvelopeLog _handledEnvelopes = HandledEnvelopeLog(
+      storage: _secureStorage, writeDelay: const Duration(seconds: 1));
 
   /// DURABLE per-envelope failure counts, shared with [MlsReceiver]. Replaces
   /// the in-memory maps whose reset-on-launch made every poison-pill threshold
@@ -281,8 +386,37 @@ class ConversationsNotifier extends ChangeNotifier
   /// every single launch instead of eventually being dropped.
   late final EnvelopeRetryLog _retryLog =
       EnvelopeRetryLog(storage: _secureStorage);
-  late final ProcessedEnvelopeLog _processedLog =
-      ProcessedEnvelopeLog(storage: _secureStorage);
+  late final ProcessedEnvelopeLog _processedLog = ProcessedEnvelopeLog(
+      storage: _secureStorage,
+      writeDelay: const Duration(seconds: 1),
+      durable: switch (_db) {
+        final DurableWrites db => db.flush,
+        _ => null,
+      });
+
+  late final LostMessageRecovery _lostMessages = LostMessageRecovery(
+      storage: _secureStorage,
+      request: (id) => _historySync.requestConversation(id));
+
+  late final InterruptedDecryptLog? _decryptJournal = switch (_db) {
+    final DurableWrites db =>
+      InterruptedDecryptLog(storage: _secureStorage, durable: db.flush),
+    _ => null,
+  };
+
+  /// Per-phase receive timing surfaced in the "Last catchup" line.
+  final ReceivePhaseClock _phaseClock = ReceivePhaseClock();
+
+  /// Opens a page's sealed outer layers off the UI isolate, ahead of the loop.
+  late final SealedPrefetcher _sealedPrefetcher = SealedPrefetcher(
+    openBatch: (blobs) {
+      final crypto = _crypto;
+      if (crypto is BatchSealOpener) {
+        return (crypto as BatchSealOpener).openSealedBatch(blobs);
+      }
+      return Future.value(List<Uint8List?>.filled(blobs.length, null));
+    },
+  );
   late final TransportReceiptLog _transportReceipts =
       TransportReceiptLog(storage: _secureStorage);
   late final UnconfirmedMessageResender _resender = UnconfirmedMessageResender(
@@ -453,6 +587,9 @@ class ConversationsNotifier extends ChangeNotifier
   StreamSubscription<WsConnectionEvent>? _supervisorSub;
   bool _connected = false;
   bool _hydrated = false;
+
+  /// Set by [dispose]; late async tails check it before notifying.
+  bool _isDisposed = false;
   bool _initialCatchupDone = false;
   bool _databaseDegradedToMemory = false;
 
@@ -486,7 +623,10 @@ class ConversationsNotifier extends ChangeNotifier
   /// live map values. For callers that immediately re-sort or purely filter
   /// (e.g. the chat list, which orders pinned-first itself), so they don't pay
   /// for [conversations]' sort only to throw it away and sort again.
-  List<Conversation> get conversationsUnsorted => _byId.values.toList();
+  List<Conversation> get conversationsUnsorted => [
+        for (final c in _byId.values)
+          if (!_contacts.isHidden(c)) c,
+      ];
 
   List<Conversation> get conversations {
     final list = conversationsUnsorted;
@@ -514,6 +654,20 @@ class ConversationsNotifier extends ChangeNotifier
   /// screen reads this to show a loader during the cold-start load window
   /// instead of a misleading "no such conversation" empty state.
   bool get hydrated => _hydrated;
+
+  late final HistoryExpectationStore _historyExpectation =
+      HistoryExpectationStore(_secureStorage);
+
+  /// True while this device may still be waiting for its chats to arrive: it
+  /// was just linked or recovered beside other devices, has none yet, and the
+  /// wait has not run out. See [HistoryExpectationStore].
+  bool get awaitingHistory => _byId.isEmpty && _historyExpectation.pending;
+
+  /// The user chose not to wait for history.
+  void stopAwaitingHistory() {
+    unawaited(_historyExpectation.end());
+    notifyListeners();
+  }
 
   /// True when [_ensureHydrated] could not open the on-disk SQLCipher database
   /// with the stored key and fell back to an ephemeral in-memory store so the
@@ -630,15 +784,44 @@ class ConversationsNotifier extends ChangeNotifier
   ///
   /// Notifies synchronously so the router re-evaluates before the caller's
   /// `go()` — the same ordering [resumeAfterSignOut] relies on.
+  ///
+  /// A session that died while the app stayed open (this device revoked, then
+  /// linked again) leaves this notifier connected to the OLD credentials:
+  /// [connect] would return early and the socket kept retrying them, stuck on
+  /// "Connecting..." until a reload. That connection is torn down here, and
+  /// [connect] waits for it, so the chat list starts over with the new session.
   void clearSignedOutForNewSession() {
     _manuallySignedOut = false;
     _supervisor.clearSignedOut();
+    if (_connected || _connecting != null) {
+      _staleSessionTeardown ??= _tearDownStaleSession();
+    }
     notifyListeners();
+  }
+
+  Future<void>? _staleSessionTeardown;
+
+  Future<void> _tearDownStaleSession() async {
+    final pending = _connecting;
+    if (pending != null) {
+      try {
+        await pending.future.timeout(const Duration(seconds: 10));
+      } catch (_) {/* a hung connect on dead credentials */}
+      if (identical(_connecting, pending)) _connecting = null;
+    }
+    await disconnect();
+    _deviceCache.clearMyDevices();
+    _ownMembersSeen.clear();
   }
 
   /// Opens the local DB, hydrates from disk, then wires the WebSocket.
   /// Idempotent — second call is a no-op until `disconnect()` is called.
   Future<void> connect() async {
+    final teardown = _staleSessionTeardown;
+    if (teardown != null) {
+      await teardown;
+      _staleSessionTeardown = null;
+    }
     if (_connected) return;
     if (_connecting != null) {
       // Another caller is mid-connect. Piggy-back on their result.
@@ -651,6 +834,8 @@ class ConversationsNotifier extends ChangeNotifier
       final session = await _watchedPhase('session', _sessions.current());
       if (session == null) return;
       _selfAccountId = session.accountId;
+      // Before hydrating, so the loaded list knows whether to wait for history.
+      await _historyExpectation.load();
       // Authorize the shared HTTP client immediately — BEFORE the (possibly
       // slow) hydrate + MLS reconcile below. Otherwise an authed REST call that
       // races early app-open — e.g. setting an avatar from settings right after
@@ -673,12 +858,18 @@ class ConversationsNotifier extends ChangeNotifier
       // keychain. A failure here is the documented "wedging start-up forever on
       // Connecting…" path (see _ensureHydrated), and it is indistinguishable
       // from a socket stall in the UI without this label.
-      await _watchedPhase('database', _ensureHydrated());
-      // The local conversation list is ready — paint it now. Everything below
-      // (per-group MLS epoch reconcile, the WebSocket connect, and the first
-      // catchup) streams its updates in via notifyListeners, so the user sees
-      // their chats immediately instead of waiting on crypto + the network.
-      notifyListeners();
+      StartupTimeline.mark('connect: session loaded, hydrating');
+      // The disk load runs CONCURRENTLY with the socket handshake below (it
+      // used to come first, so the ~1 s handshake — one round trip to the
+      // server's region — started only after the DB was open). Nothing that
+      // touches the conversation map runs before it finishes: envelopes and the
+      // reconnect handler wait on [_ensureHydrated], and the first catch-up
+      // waits on the MLS reconcile gate, which only opens after hydrate.
+      final hydrating = _watchedPhase('database', _ensureHydrated());
+      // The local conversation list is painted as soon as the disk load lands
+      // (see below). Everything after (per-group MLS epoch reconcile and the
+      // first catchup) streams its updates in via notifyListeners, so the user
+      // sees their chats immediately instead of waiting on crypto + the network.
 
       // Start the WebSocket handshake CONCURRENTLY with the (slower) MLS epoch
       // reconcile, rather than after it. The handshake has to traverse a fresh
@@ -694,7 +885,9 @@ class ConversationsNotifier extends ChangeNotifier
       // are attached BEFORE start() so no live push is missed during reconcile.
       final reconcileGate = Completer<void>();
       _mlsReconcileGate = reconcileGate;
-      _wsSub = _ws.envelopes.listen(_onEnvelope);
+      // Held until the first catch-up: the backlog must be processed first.
+      _liveGate.hold();
+      _wsSub = _ws.envelopes.listen(_liveGate.add);
       _supervisorSub = _supervisor.events.listen(_onSupervisorEvent);
       _supervisor.addListener(_onSupervisorStateChanged);
       // Kick both off, THEN await both: the WS handshake and the MLS reconcile
@@ -710,6 +903,24 @@ class ConversationsNotifier extends ChangeNotifier
       // "socket" showing here means handshakes are failing, while "mls
       // reconcile" means a native CoreCrypto call is hung.
       final supervisorStarted = _watchedPhase('socket', _supervisor.start());
+      try {
+        await hydrating;
+      } catch (_) {
+        // The disk load failed after the socket was started: undo, so the next
+        // connect() attempt starts clean instead of stacking a second set of
+        // listeners and a second supervisor on top of these.
+        await _wsSub?.cancel();
+        _wsSub = null;
+        await _supervisorSub?.cancel();
+        _supervisorSub = null;
+        _supervisor.removeListener(_onSupervisorStateChanged);
+        unawaited(supervisorStarted.catchError((Object _) {}));
+        unawaited(_supervisor.stop());
+        if (!reconcileGate.isCompleted) reconcileGate.complete();
+        rethrow;
+      }
+      StartupTimeline.mark('connect: chat list hydrated from disk');
+      notifyListeners();
       final reconcileDone = _watchedPhase(
         'mls reconcile',
         reconcileMlsConversations().whenComplete(() {
@@ -717,8 +928,11 @@ class ConversationsNotifier extends ChangeNotifier
         }),
       );
       await Future.wait([supervisorStarted, reconcileDone]);
+      StartupTimeline.mark('connect: socket up + mls reconcile done');
       _connected = true;
       notifyListeners();
+      unawaited(_historyAuto.tick());
+      unawaited(_tickStickerSync());
       // Disappearing messages: sweep on a steady cadence so expired messages
       // vanish near their TTL while the app stays open, not only on the next
       // launch/reconnect. The lifecycle resume hook also triggers an immediate
@@ -733,7 +947,11 @@ class ConversationsNotifier extends ChangeNotifier
         _resendSweepInterval,
         (_) {
           unawaited(_resender.sweep());
+          unawaited(_fanoutLegRetry.drain());
+          unawaited(_lostMessages.drain());
           unawaited(_reconcileOwnDevicesIntoGroups());
+          unawaited(_historyAuto.tick());
+          unawaited(_tickStickerSync());
         },
       );
       // Plan D: register FCM token with server after JWT is in place.
@@ -785,6 +1003,8 @@ class ConversationsNotifier extends ChangeNotifier
   }
 
   void _onSupervisorStateChanged() {
+    // Pushes on the next socket arrive before its catch-up starts.
+    if (_supervisor.state != ConnectionState.connected) _liveGate.hold();
     // Forward the supervisor's notifyListeners pulse so widgets watching
     // `connectionState` rebuild on transitions.
     notifyListeners();
@@ -797,6 +1017,7 @@ class ConversationsNotifier extends ChangeNotifier
     await _voipPushRegistrar?.dispose();
     await _wsSub?.cancel();
     _wsSub = null;
+    _liveGate.clear();
     await _supervisorSub?.cancel();
     _supervisorSub = null;
     _supervisor.removeListener(_onSupervisorStateChanged);
@@ -874,6 +1095,7 @@ class ConversationsNotifier extends ChangeNotifier
     // notifyListeners() in this method re-evaluates the router redirect.
     _manuallySignedOut = false;
     await resetLocalDatabase();
+    _stickerSyncService?.reset();
     // Identity-scoped in-memory caches resetLocalDatabase doesn't own.
     _deviceCache.clearMyDevices();
     _selfAccountId = null;
@@ -883,6 +1105,9 @@ class ConversationsNotifier extends ChangeNotifier
     _sealedSender.clear();
     _typingService.clear();
     _catchupFailureCounts.clear();
+    try {
+      await _deliveredReceipts.clear();
+    } catch (_) {/* best-effort */}
     // Account-scoped SecureStorage mirrors (read by the FCM background
     // isolate / device reconciliation) — stale values would leak the old
     // account's muted set and treat its device fleet as already known.
@@ -898,6 +1123,7 @@ class ConversationsNotifier extends ChangeNotifier
     try {
       await _secureStorage.delete(backfilledHistoryKey);
     } catch (_) {/* best-effort */}
+    await _forgetHistoryState();
     try {
       await _secureStorage.delete(ownDeviceAddedKey);
     } catch (_) {/* best-effort */}
@@ -909,16 +1135,31 @@ class ConversationsNotifier extends ChangeNotifier
     notifyListeners();
   }
 
+  /// Drops what belongs to the session being left: the history wait and the
+  /// auto-request attempts, which would otherwise stop the next one asking.
+  Future<void> _forgetHistoryState() async {
+    await _historyExpectation.end();
+    _historyAuto.reset();
+    try {
+      await _secureStorage.delete(historyAutoRequestKey);
+    } catch (_) {/* best-effort */}
+  }
+
   /// Wipes all persisted chat data. The DB rows are dropped but the file +
   /// master key remain — used by routine clear flows. For a full reset that
   /// also rotates the SQLCipher master key, call [resetLocalDatabase] after
   /// the JWT/identity teardown.
   Future<void> clearLocalData() async {
+    await _pendingFanout.clear();
+    await _departures.clear();
+    await _lostMessages.clear();
     await _db.clearAll();
     for (final id in _byId.keys.toList()) {
       _crypto.clearConversationCrypto(id);
     }
     _byId.clear();
+    await _contacts.clear();
+    await _deletedMessages.clear();
     _deletedGroupIds.clear();
     _mediaCache.clear();
     _uploadWorker.clearPending();
@@ -941,18 +1182,26 @@ class ConversationsNotifier extends ChangeNotifier
   Future<void> _onSupervisorEvent(WsConnectionEvent ev) async {
     switch (ev) {
       case Reconnected():
+        // The socket can come up while the disk load is still running
+        // (connect() starts both together); the drain reads the conversation map.
+        if (!_hydrated) await _ensureHydrated();
         // Before the drain: the drain makes peers rebuild, and a Welcome built
         // from a package of the destroyed store can never be opened.
         await _keyPackageReplenisher.replaceIfStoreWasReset();
         await _runCatchup();
         await replenishKeyPackagesIfNeeded();
         unawaited(_reconcileOwnDevicesIntoGroups());
-        _reconfirmDeliveredReceipts();
+        unawaited(_tickStickerSync());
+        // Delivered receipts are re-confirmed inside [_runCatchup], batched
+        // with the drain's own receipts (see [_reconfirmDeliveredReceipts]).
         _reassertPrivacyFlags();
         _resumeFailedTextSends();
+        unawaited(_fanoutLegRetry.drain());
+        unawaited(_lostMessages.drain());
         unawaited(_resender.sweep());
       case SignedOut():
         await clearLocalData();
+        await _forgetHistoryState();
     }
   }
 
@@ -1056,23 +1305,71 @@ class ConversationsNotifier extends ChangeNotifier
   }
 
   void _scheduleCatchupRetry() {
-    if (_initialCatchupDone) return;
-    if (!_connected) return;
+    if (_initialCatchupDone && _failedDrains == 0) return;
+    // Not [_connected]: the first drain can fail before connect() sets that.
+    if (connectionState != ConnectionState.connected) return;
     if (_catchupRetryTimer != null) return; // one in flight already
     final n = _catchupRetryAttempt.clamp(0, 4);
     _catchupRetryAttempt = n + 1;
     final secs = 1 << n; // 1, 2, 4, 8, 16
     _catchupRetryTimer = Timer(Duration(seconds: secs), () {
       _catchupRetryTimer = null;
-      if (_initialCatchupDone) return;
+      if (_initialCatchupDone && _failedDrains == 0) return;
       if (connectionState != ConnectionState.connected) return;
       unawaited(_runCatchup());
     });
   }
 
+  /// A catch-up was asked for while one ran, so one more is owed: the running
+  /// one may have fetched its last page before what prompted the request.
+  bool _catchupRequested = false;
+
+  late final LiveEnvelopeGate _liveGate = LiveEnvelopeGate(_onEnvelope);
+
   Future<void> _runCatchup() async {
-    if (_catchupRunning) return;
+    if (_catchupRunning) {
+      _catchupRequested = true;
+      return;
+    }
     _catchupRunning = true;
+    try {
+      var drained = false;
+      var holds = 0;
+      do {
+        _catchupRequested = false;
+        _liveGate.hold();
+        holds = _liveGate.holds;
+        drained = await _drainBacklog();
+      } while (_catchupRequested);
+      _failedDrains = drained ? 0 : _failedDrains + 1;
+      // Release only behind a whole backlog on a socket that stayed up. A
+      // catch-up that keeps failing must not silence live messages for ever.
+      if ((drained && _liveGate.holds == holds) ||
+          _failedDrains >= _maxFailedDrains) {
+        await _liveGate.release();
+      } else if (!drained) {
+        _scheduleCatchupRetry();
+      }
+    } finally {
+      _catchupRunning = false;
+    }
+    if (_catchupRequested) {
+      unawaited(_runCatchup());
+    } else {
+      unawaited(_departures.sweep());
+    }
+  }
+
+  /// Catch-ups that failed in a row.
+  int _failedDrains = 0;
+  static const int _maxFailedDrains = 3;
+
+  /// False when the backlog could not be read to the end.
+  Future<bool> _drainBacklog() async {
+    // Delivered receipts collect for the whole drain and leave as ONE receipt
+    // per conversation in the finally — never one send per message queued on
+    // the conversation lock ahead of the next message.
+    _deliveredReceipts.hold();
     try {
       // Timing. The server serves a page in single-digit ms, so a slow catchup
       // is always local — but "local" spans the native CoreCrypto round trip
@@ -1113,6 +1410,9 @@ class ConversationsNotifier extends ChangeNotifier
       // inside the gate await below, a future with no listener is reported as an
       // unhandled async error. The real error still surfaces on `await pending`.
       unawaited(pending.then((_) {}, onError: (_) {}));
+      // Owed receipts from earlier sessions join this drain's batch (the fetch
+      // above is already in flight, so this local read costs it nothing).
+      await _reconfirmDeliveredReceipts();
       // Wait for this connection's initial MLS reconcile to land before draining
       // backlog, so catchup envelopes that reference freshly-reconciled groups
       // decrypt instead of counting toward the poison-pill guard. connect() now
@@ -1164,6 +1464,7 @@ class ConversationsNotifier extends ChangeNotifier
       final drainedIds = <String>{};
       _drainAckedIds = <String>{};
       _retryLog.beginPass();
+      _phaseClock.reset();
       for (var page = 0; page < _maxCatchupPages; page++) {
         final List<wire.Envelope> envs;
         if (pending != null) {
@@ -1195,6 +1496,12 @@ class ConversationsNotifier extends ChangeNotifier
         // — see [_catchupEnvelopeIds]. Cleared in the finally so live pushes
         // after the drain notify normally.
         _catchupEnvelopeIds.addAll(fresh.map((e) => e.envelopeId));
+        // Start opening this page's sealed outer layers in the background now,
+        // so each is usually ready by the time the loop below reaches it.
+        _sealedPrefetcher.prime([
+          for (final e in fresh)
+            if (e.envelopeType == wire.EnvelopeType.sealed) e,
+        ]);
         try {
           // Coalesce the appender's per-message host pulses into ONE rebuild at
           // the end of the drain. Each envelope otherwise fires notifyHost() →
@@ -1279,6 +1586,7 @@ class ConversationsNotifier extends ChangeNotifier
           // Backlog drained (or aborted) — stop treating these ids as catchup so
           // a later live push for the same conversation notifies normally.
           _catchupEnvelopeIds.removeAll(fresh.map((e) => e.envelopeId));
+          _sealedPrefetcher.clear();
         }
         // A short page is the last page.
         if (envs.length < _catchupPageSize) break;
@@ -1304,6 +1612,9 @@ class ConversationsNotifier extends ChangeNotifier
         // Failures the RECEIVERS swallowed. Without this a drain that
         // re-failed every envelope reported a clean run.
         silentFailures: _retryLog.failuresRecorded - failuresAtStart,
+        unseal: _phaseClock.total(ReceivePhase.unseal),
+        decrypt: _phaseClock.total(ReceivePhase.decrypt),
+        persist: _phaseClock.total(ReceivePhase.persist),
       );
       notifyListeners();
       // A successful catchup means any conversation we were going to receive
@@ -1313,12 +1624,14 @@ class ConversationsNotifier extends ChangeNotifier
       // loader settles to its empty state. Only the first flip needs the pulse.
       if (!_initialCatchupDone) {
         _initialCatchupDone = true;
+        StartupTimeline.mark('catchup: first catch-up done');
         notifyListeners();
       }
       // Settled — drop any pending failure-retry.
       _catchupRetryTimer?.cancel();
       _catchupRetryTimer = null;
       _catchupRetryAttempt = 0;
+      return true;
     } catch (_) {
       // Catchup is best-effort. The cursor isn't advanced on failure, so the
       // same range is retried. We deliberately leave `_initialCatchupDone`
@@ -1327,10 +1640,12 @@ class ConversationsNotifier extends ChangeNotifier
       // one-off failure on an otherwise-stable socket still converges to a
       // settled gate, instead of waiting for a reconnect that may never come.
       _scheduleCatchupRetry();
+      return false;
     } finally {
-      _catchupRunning = false;
       _drainAckedIds = null;
       _retryLog.endPass();
+      // One delivered receipt per conversation for everything this drain took.
+      _deliveredReceipts.release();
       // This drain is over either way — a count that outlived it would keep the
       // veil up over a list nothing is still rearranging. On the failure path
       // [_initialCatchupDone] stays false on purpose, so this is the only thing
@@ -1342,43 +1657,29 @@ class ConversationsNotifier extends ChangeNotifier
     }
   }
 
-  /// Per-conversation cap on how many recent inbound messages we re-confirm as
-  /// delivered on each reconnect — bounds control traffic to the loaded window.
-  static const int _deliveredReconfirmLimit = 50;
+  late final DeliveredReceiptWatermarkStore _deliveredReceiptWatermarks =
+      DeliveredReceiptWatermarkStore(_secureStorage);
+  late final DeliveredReceiptBatcher _deliveredReceipts =
+      DeliveredReceiptBatcher(
+    watermarks: _deliveredReceiptWatermarks,
+    send: (conversationId, ids) => _controlSender.sendControl(
+      conversationId,
+      MessageControl.receipt(ReceiptKind.delivered, ids).encode(),
+    ),
+  );
+  late final DeliveredReceiptReconfirmer _deliveredReceiptReconfirmer =
+      DeliveredReceiptReconfirmer(
+          batcher: _deliveredReceipts, watermarks: _deliveredReceiptWatermarks);
 
-  /// Heals "delivered" receipts lost on a flaky connection. The receipt fired
-  /// at receive time ([MessageAppender.append]) is best-effort + unawaited, so
-  /// if the socket was unstable — e.g. during the catchup right after the
-  /// recipient foregrounds — it can be dropped, leaving the SENDER stuck on a
-  /// single ✓ forever (the envelope is already acked, so it never re-delivers
-  /// to re-trigger the receipt). Receipts are idempotent + monotonic on the
-  /// sender, so after each (re)connect we simply re-send a `delivered` receipt
-  /// for the recent inbound (peer) messages of every 1:1: a lost ✓✓ heals, an
-  /// already-delivered/read one is a no-op. Fire-and-forget per conversation so
-  /// one slow send can't stall the rest. Runs OUTSIDE any conversation lock
-  /// (called from the supervisor-event handler after catchup), so sendControl —
-  /// which re-acquires the convo lock — is safe.
-  void _reconfirmDeliveredReceipts() {
-    for (final convo in _byId.values.toList()) {
-      if (convo.kind != ConversationKind.oneToOne || convo.blocked) continue;
-      final eids = <String>[];
-      var reconfirmed = 0;
-      for (final m in convo.messages.reversed) {
-        if (reconfirmed >= _deliveredReconfirmLimit) break;
-        if (m.mine || m.kind == MessageKind.system) continue;
-        reconfirmed++;
-        eids.addAll([m.envelopeId, ?m.clientMsgId]);
-      }
-      if (eids.isEmpty) continue;
-      unawaited(Future(() async {
-        try {
-          await _controlSender.sendControl(
-            convo.id,
-            MessageControl.receipt(ReceiptKind.delivered, eids).encode(),
-          );
-        } catch (_) {/* best-effort; next reconnect retries */}
-      }));
-    }
+  /// Heals "delivered" receipts that never went out (flaky socket, app killed
+  /// before the batch left): queues the recent inbound 1:1 messages above each
+  /// conversation's confirmed watermark — see [DeliveredReceiptReconfirmer].
+  /// Called at the start of every catchup, while the receipts are held, so they
+  /// ride the drain's one-per-conversation receipt.
+  Future<void> _reconfirmDeliveredReceipts() async {
+    try {
+      await _deliveredReceiptReconfirmer.reconfirm(_byId.values);
+    } catch (_) {/* best-effort; the next catchup retries */}
   }
 
   /// Re-asserts the user's conversation-privacy flags to every 1:1 on each
@@ -1408,12 +1709,17 @@ class ConversationsNotifier extends ChangeNotifier
   /// delete-account so a phone-sharer can never decrypt the previous user's
   /// data even with raw filesystem access.
   Future<void> resetLocalDatabase() async {
+    await _pendingFanout.clear();
+    await _departures.clear();
+    await _lostMessages.clear();
     await _db.deleteFile();
     await _secureStorage.delete(dbMasterKeyKey);
     for (final id in _byId.keys.toList()) {
       _crypto.clearConversationCrypto(id);
     }
     _byId.clear();
+    await _contacts.clear();
+    await _deletedMessages.clear();
     _deletedGroupIds.clear();
     _mediaCache.clear();
     _uploadWorker.clearPending();
@@ -1467,8 +1773,13 @@ class ConversationsNotifier extends ChangeNotifier
       // EMPTY — a key *change* goes through the dedicated identity-change path
       // (which also resets `verified`), never here.
       var keyFilled = false;
-      if (convo.peerIdentityPubKey.isEmpty && account.identityPubKey.isNotEmpty) {
-        final filled = convo.copyWith(peerIdentityPubKey: account.identityPubKey);
+      // Re-read: the chat may have changed during the lookup.
+      final current = _byId[conversationId];
+      if (current != null &&
+          current.peerIdentityPubKey.isEmpty &&
+          account.identityPubKey.isNotEmpty) {
+        final filled =
+            current.copyWith(peerIdentityPubKey: account.identityPubKey);
         _byId[conversationId] = filled;
         await _db.upsertConversation(filled);
         keyFilled = true;
@@ -1509,8 +1820,9 @@ class ConversationsNotifier extends ChangeNotifier
     // re-delivers it and it now decrypts against the real, seeded conversation.
     final existing = _byId[convoId];
     final isPlaceholder = existing != null && existing.peerAccountId.isEmpty;
+    _contacts.noteReopened(account.accountId);
     if (existing == null || isPlaceholder) {
-      final convo = Conversation(
+      var convo = Conversation(
         id: convoId,
         peerUsername: account.username,
         peerAccountId: account.accountId,
@@ -1525,6 +1837,7 @@ class ConversationsNotifier extends ChangeNotifier
         messages: const [],
         unreadCount: 0,
       );
+      convo = _contacts.restore(convo, account.accountId, userInitiated: true);
       _byId[convoId] = convo;
       await _db.upsertConversation(convo);
 
@@ -1542,6 +1855,8 @@ class ConversationsNotifier extends ChangeNotifier
       // The peer already messaged us (pending request) and now the user is
       // deliberately starting a chat with them — that's an implicit accept.
       await acceptMessageRequest(convoId);
+    } else {
+      notifyListeners(); // a hidden chat the user reopened is listed again
     }
     return convoId;
   }
@@ -1684,8 +1999,17 @@ class ConversationsNotifier extends ChangeNotifier
   /// state change already funnels through here, so re-check it on each pulse.
   @override
   void notifyListeners() {
+    // A handler's async tail can finish after the notifier was disposed (e.g.
+    // a sign-out wipe still sweeping files when the app tears the notifier
+    // down); that must be a no-op, not a "used after dispose" error.
+    if (_isDisposed) return;
+    // The first conversation ends the history wait, even if it is deleted again.
+    if (_byId.isNotEmpty && _historyExpectation.pending) {
+      unawaited(_historyExpectation.end());
+    }
     super.notifyListeners();
     if (!_hydrated) return;
+    _contacts.observe(_byId.values);
     final names = _callPeerNames();
     if (mapEquals(names, _lastPersistedCallPeerNames)) return;
     unawaited(_persistCallPeerNames());
@@ -1711,18 +2035,35 @@ class ConversationsNotifier extends ChangeNotifier
   /// then tombstoned so envelopes already queued server-side (which we can no
   /// longer decrypt) are dropped rather than resurrecting it.
   ///
-  /// [emitLeaveCommits] false is used ONLY when an admin has disbanded the group
-  /// ([disbandGroupLocally]): the group no longer exists for anyone, so leave
-  /// commits would be pointless spam. Everything else (wipe, tombstone) is the same.
+  /// On a group, deleting means leaving: the members are told. [announceLeave]
+  /// false is for when there is nobody to tell — an admin disbanded the group,
+  /// or we already left on another device ([disbandGroupLocally]).
   @override
   Future<void> deleteConversation(String conversationId,
-      {bool emitLeaveCommits = true}) async {
+      {bool announceLeave = true}) async {
+    if (!_byId.containsKey(conversationId)) return;
+    await _wipes.wipe(conversationId,
+        () => _wipeConversation(conversationId, announceLeave));
+  }
+
+  Future<void> _wipeConversation(
+      String conversationId, bool announceLeave) async {
     final convo = _byId.remove(conversationId);
     if (convo == null) return;
+    _contacts.noteDeleted(convo);
+    // Before the wipe: a 1:1 peer resends what it sent recently.
+    if (convo.kind == ConversationKind.oneToOne) {
+      await _rememberRemoved(convo);
+    }
     _siblingDeferredAt.remove(conversationId);
     if (convo.kind == ConversationKind.group) {
-      // BEFORE the wipe below — producing Commits needs the live MLS group.
-      if (emitLeaveCommits) await _emitSelfLeaveCommits(convo);
+      // BEFORE the wipe below — telling the members needs the live MLS group.
+      if (announceLeave) {
+        final session = await _sessions.current();
+        if (session != null) {
+          await _leaveAnnouncer.announce(convo, session.deviceId);
+        }
+      }
       _deletedGroupIds.add(conversationId);
       try {
         await _db.markGroupDeleted(conversationId);
@@ -1748,7 +2089,12 @@ class ConversationsNotifier extends ChangeNotifier
     try {
       await _db.deleteConversationCryptoState(conversationId);
     } catch (_) {/* best-effort */}
+    if (convo.kind == ConversationKind.group) {
+      await _db.deleteGroupMembersForConversation(conversationId);
+      await _departures.forgetGroup(conversationId);
+    }
     await _db.deleteConversation(conversationId);
+    topics.forget(conversationId);
     unawaited(_stateSync.forget(conversationId));
     notifyListeners();
   }
@@ -1759,18 +2105,28 @@ class ConversationsNotifier extends ChangeNotifier
   /// copy, and new messages keep arriving in the same thread. Media/thumbnail
   /// caches for the wiped messages are evicted; crypto state is left intact so
   /// the chat keeps working.
-  Future<void> clearMessages(String conversationId) async {
+  Future<void> clearMessages(String conversationId) =>
+      _wipes.wipe(conversationId, () => _wipeMessages(conversationId));
+
+  Future<void> _wipeMessages(String conversationId) async {
     final convo = _byId[conversationId];
     if (convo == null) return;
     final clearedUpTo = _stateSync.newestMessageMs(convo);
+    if (convo.kind == ConversationKind.oneToOne) await _rememberRemoved(convo);
     for (final m in convo.messages) {
       _mediaCache.evict(m.envelopeId);
       _mediaCache.evictThumbnail(m.envelopeId);
       await _purgeMessageArtifacts(m);
     }
     await _db.clearMessagesForConversation(conversationId);
-    final cleared = convo.copyWith(
-      messages: const [],
+    // The chat may have changed while the above ran (a message of our own).
+    final wiped = {for (final m in convo.messages) m.envelopeId};
+    final current = _byId[conversationId] ?? convo;
+    final cleared = current.copyWith(
+      messages: [
+        for (final m in current.messages)
+          if (!wiped.contains(m.envelopeId)) m,
+      ],
       unreadCount: 0,
       hasMoreOlderMessages: false,
     );
@@ -1782,6 +2138,23 @@ class ConversationsNotifier extends ChangeNotifier
     if (clearedUpTo != null) {
       unawaited(_stateSync.noteCleared(conversationId, clearedUpTo));
     }
+  }
+
+  /// Records every message of [convo] that is about to be wiped, including
+  /// those older than the loaded page.
+  Future<void> _rememberRemoved(Conversation convo, {int? upToMs}) async {
+    var stored = const <ChatMessage>[];
+    try {
+      stored = await _db.loadMessages(convo.id,
+          limit: _deletedMessages.messageLimit,
+          beforeServerTsMs: upToMs == null ? null : upToMs + 1);
+    } catch (_) {/* the loaded page is still recorded below */}
+    final all = [
+      ...stored,
+      for (final m in convo.messages)
+        if (upToMs == null || m.serverTs.millisecondsSinceEpoch <= upToMs) m,
+    ]..sort((a, b) => a.serverTs.compareTo(b.serverTs));
+    await _deletedMessages.remember(all);
   }
 
   /// Reclaims a single message's off-DB artifacts when it's removed in bulk
@@ -1825,11 +2198,18 @@ class ConversationsNotifier extends ChangeNotifier
   Future<void> addMemberToGroup({
     required String conversationId,
     required MemberSeed newMember,
-  }) =>
-      _groupManager.addMemberToGroup(
-        conversationId: conversationId,
-        newMember: newMember,
-      );
+  }) async {
+    // Their old leaves may still be waiting to be removed.
+    await _departures.settle(conversationId, newMember.accountId);
+    await _groupManager.addMemberToGroup(
+      conversationId: conversationId,
+      newMember: newMember,
+    );
+    // The newcomer has never heard of the group's topics.
+    for (final body in await topics.snapshot(conversationId)) {
+      unawaited(sendControl(conversationId, body));
+    }
+  }
 
   /// Records that the peer's long-term identity public key has changed
   /// (e.g., peer reinstalled and restored from a different recovery phrase,
@@ -1944,6 +2324,7 @@ class ConversationsNotifier extends ChangeNotifier
     if (replyTo != null) {
       replyRef = ReplyRef(
         envelopeId: replyTo.envelopeId,
+        cid: replyTo.clientMsgId,
         sender: await _quotedSenderName(conversationId, replyTo),
         preview: _quotedPreview(replyTo),
       );
@@ -1956,6 +2337,17 @@ class ConversationsNotifier extends ChangeNotifier
       buildWireBody: () => text,
       replyRef: replyRef,
       viewOnce: viewOnce,
+    );
+  }
+
+  /// The reply reference stored on an outbox row, if it is a reply.
+  static ReplyRef? _replyRefOf(ChatMessage m) {
+    final id = m.replyToEnvelopeId;
+    if (id == null) return null;
+    return ReplyRef.fromStored(
+      id,
+      sender: m.replyToSender ?? '',
+      preview: m.replyToPreview ?? '',
     );
   }
 
@@ -2012,11 +2404,24 @@ class ConversationsNotifier extends ChangeNotifier
     // client to render this image frameless. See [StickerMarker].
     String? filename,
     bool viewOnce = false,
+    ChatMessage? replyTo,
   }) async {
+    ReplyRef? replyRef;
+    if (replyTo != null) {
+      replyRef = ReplyRef(
+        envelopeId: replyTo.envelopeId,
+        cid: replyTo.clientMsgId,
+        sender: await _quotedSenderName(conversationId, replyTo),
+        preview: _quotedPreview(replyTo),
+      );
+    }
     final outboxId = await _insertOptimisticMessage(
       conversationId: conversationId,
       myDeviceId: myDeviceId,
       bodyForUI: caption,
+      replyToEnvelopeId: replyRef?.storedId,
+      replyToSender: replyRef?.sender,
+      replyToPreview: replyRef?.preview,
       kind: MessageKind.image,
       uploading: true,
       mediaMime: mimeType,
@@ -2035,6 +2440,7 @@ class ConversationsNotifier extends ChangeNotifier
       bodyForUI: caption,
       filename: filename,
       forwarded: forwarded,
+      replyRef: replyRef,
     ));
   }
 
@@ -2115,6 +2521,41 @@ class ConversationsNotifier extends ChangeNotifier
     ));
   }
 
+  /// Sends a video too big for one media object. Unlike [sendVideo] it never
+  /// loads the file: [source] is read in chunks while uploading, so the optimistic
+  /// bubble carries no bytes (and nothing is staged or cached in memory).
+  /// Recipients get the same message as for any video.
+  Future<void> sendLargeVideo({
+    required String conversationId,
+    required String myDeviceId,
+    required MediaChunkSource source,
+    required String mimeType,
+    String caption = '',
+    bool viewOnce = false,
+  }) async {
+    final outboxId = await _insertOptimisticMessage(
+      conversationId: conversationId,
+      myDeviceId: myDeviceId,
+      bodyForUI: caption,
+      kind: MessageKind.video,
+      uploading: true,
+      mediaMime: mimeType,
+      viewOnce: viewOnce,
+    );
+    final upload = PendingUpload(
+      outboxId: outboxId,
+      conversationId: conversationId,
+      myDeviceId: myDeviceId,
+      kind: MessageKind.video,
+      source: source,
+      session: ChunkedUploadSession(key: MediaCipher.newKey()),
+      mimeType: mimeType,
+      bodyForUI: caption,
+    );
+    _largeUploads[outboxId] = upload;
+    _uploadWorker.enqueue(upload);
+  }
+
   /// Inserts an optimistic file bubble immediately, then enqueues the upload.
   /// `filename` is preserved on the descriptor and surfaces in the file
   /// bubble on the recipient side.
@@ -2169,8 +2610,9 @@ class ConversationsNotifier extends ChangeNotifier
         .cast<ChatMessage?>()
         .firstWhere((_) => true, orElse: () => null);
     if (msg == null || !msg.failed) return false;
-    var bytes = _mediaCache.cached(outboxId);
-    if (bytes == null) {
+    final large = _largeUploads[outboxId];
+    var bytes = large == null ? _mediaCache.cached(outboxId) : null;
+    if (bytes == null && large == null) {
       final key = msg.pendingUploadKey;
       if (key != null) {
         bytes = await _pendingUploadStaging.readDecrypted(
@@ -2180,7 +2622,7 @@ class ConversationsNotifier extends ChangeNotifier
         if (bytes != null) _mediaCache.put(outboxId, bytes);
       }
     }
-    if (bytes == null) return false;
+    if (bytes == null && large == null) return false;
     // Flip the message back to uploading.
     final replaced = <ChatMessage>[
       for (final m in live.messages)
@@ -2192,6 +2634,11 @@ class ConversationsNotifier extends ChangeNotifier
     final retried = replaced.firstWhere((m) => m.outboxId == outboxId);
     await _db.upsertMessages(conversationId, [retried]);
     notifyListeners();
+    if (large != null) {
+      // Resumes from the first chunk that never reached the server.
+      _uploadWorker.enqueue(large);
+      return true;
+    }
     _uploadWorker.enqueue(PendingUpload(
       outboxId: outboxId,
       conversationId: conversationId,
@@ -2204,6 +2651,7 @@ class ConversationsNotifier extends ChangeNotifier
       waveform: msg.voiceWaveform,
       durationMs: msg.mediaDurationMs,
       forwarded: msg.forwarded,
+      replyRef: _replyRefOf(msg),
     ));
     return true;
   }
@@ -2277,6 +2725,9 @@ class ConversationsNotifier extends ChangeNotifier
     );
     if (wasPinned) updated = updated.copyWith(pinnedEnvelopeId: null);
     _byId[conversationId] = updated;
+    if (live.kind == ConversationKind.oneToOne) {
+      await _deletedMessages.remember([m]);
+    }
     await _db.deleteMessage(id);
     if (wasPinned) await _db.upsertConversation(updated);
     _mediaCache.evict(id);
@@ -2357,7 +2808,9 @@ class ConversationsNotifier extends ChangeNotifier
   }) async {
     final reachedServer = target.outboxId == null || target.outboxId!.isEmpty;
     if (reachedServer) {
-      final body = MessageControl.unsend(target.envelopeId).encode();
+      final body = MessageControl.unsend(target.envelopeId,
+              targetCid: target.clientMsgId)
+          .encode();
       if (_byId[conversationId]?.kind != ConversationKind.group) {
         unawaited(_controlSender
             .sendSelfControl(conversationId, body)
@@ -2589,17 +3042,36 @@ class ConversationsNotifier extends ChangeNotifier
   late final GroupAvatarService _groupAvatarService = GroupAvatarService(this);
   late final DeviceCache _deviceCache = DeviceCache(api: _api);
   final PeerProfileCache _peerProfiles = PeerProfileCache();
-  late final UploadWorker _uploadWorker = UploadWorker(host: this, media: _media, submitOutbox: _submitOutbox, markOutboxFailed: _markOutboxFailed);
+  final ChunkedMediaUploader? _chunkedUploaderOverride;
+  final ChunkedMediaDownloader? _chunkedDownloaderOverride;
+  late final ChunkedMediaUploader _chunkedUploader = _chunkedUploaderOverride ??
+      ChunkedMediaUploader(_api, ttlProvider: () => _ttlProvider?.call());
+  late final ChunkedMediaDownloader _chunkedDownloader =
+      _chunkedDownloaderOverride ?? ChunkedMediaDownloader(_api);
+  late final UploadWorker _uploadWorker = UploadWorker(host: this, media: _media, chunkedUploader: _chunkedUploader, submitOutbox: _submitOutbox, markOutboxFailed: _markOutboxFailed, onLargeUploadDone: _largeUploads.remove);
+  late final MediaFileResolver _mediaFiles = MediaFileResolver(cache: _mediaCache, downloader: _chunkedDownloader, tempStore: _tempMediaStore);
+
+  late final MediaObjectUrlResolver _mediaUrls =
+      MediaObjectUrlResolver(cache: _mediaCache, downloader: _chunkedDownloader);
+
+  /// Large (chunked) uploads that are queued or running, by outbox id. A large
+  /// file is never held in memory, so a failed one is retried from its source +
+  /// resume session kept here (this process only) rather than from cached bytes.
+  final Map<String, PendingUpload> _largeUploads = {};
   late final KeyPackageReplenisher _keyPackageReplenisher = KeyPackageReplenisher(api: _api, crypto: _crypto, storage: _secureStorage);
   late final DisappearingSweep _disappearingSweep = DisappearingSweep(host: this, mediaCache: _mediaCache, tempMediaStore: _tempMediaStore, ttlProvider: () => _ttlProvider?.call());
-  late final ControlReceiver _controlReceiver = ControlReceiver(host: this, receipts: _receiptService, requestDecisions: _requestDecisions, sealedSender: _sealedSender, reactions: _reactionService, pins: _pinService, groupAvatars: _groupAvatarService, linkPreviews: _linkPreviewService, edits: _messageEditService, deleteSync: _deleteSync, stateApplier: _stateApplier, conversationDeleteSync: _conversationDeleteSync, accountDeletionNotice: _accountDeletionNotice, viewOnce: _viewOnce, groupDisband: _groupDisband, deleteMessageLocal: deleteMessageLocal, appendSystemEvent: _appendSystemEventLocked);
-  late final MessageAppender _messageAppender = MessageAppender(onRebuildRequested: (env, device) => _mlsReceiver.onRebuildRequested(env, device), host: this, controlReceiver: _controlReceiver, controlSender: _controlSender, callSignalHandler: () => onCallSignal, applyGroupInfo: _applyGroupInfo, notifications: _localNotifications, appInForeground: () => appInForeground, activeConversationId: () => _openConversationId, isCatchupEnvelope: (id) => _catchupEnvelopeIds.contains(id));
-  late final MlsReceiver _mlsReceiver = MlsReceiver(host: this, crypto: _crypto, api: _api, sessions: _sessions, deviceCache: _deviceCache, appender: _messageAppender, controlSender: _controlSender, appendUnknownPeerEnvelope: _appendUnknownPeerEnvelope, isUnknownPeerPlaceholder: _isUnknownPeerPlaceholder, recordPeerDisplayName: _recordPeerDisplayName, peerAccountFromOneToOneId: _peerAccountFromOneToOneId, retryLog: _retryLog, processedLog: _processedLog, onGroupChanged: (id) {
+  late final ControlReceiver _controlReceiver = ControlReceiver(host: this, receipts: _receiptService, requestDecisions: _requestDecisions, sealedSender: _sealedSender, reactions: _reactionService, pins: _pinService, groupAvatars: _groupAvatarService, linkPreviews: _linkPreviewService, edits: _messageEditService, deleteSync: _deleteSync, stateApplier: _stateApplier, conversationDeleteSync: _conversationDeleteSync, historySync: _historySync, accountDeletionNotice: _accountDeletionNotice, viewOnce: _viewOnce, groupDisband: _groupDisband, departures: _departures, deleteMessageLocal: deleteMessageLocal, appendSystemEvent: _appendSystemEventLocked);
+  late final MessageAppender _messageAppender = MessageAppender(deletedMessages: _deletedMessages, onRebuildRequested: (env, device) => _mlsReceiver.onRebuildRequested(env, device), host: this, controlReceiver: _controlReceiver, deliveredReceipts: _deliveredReceipts, callSignalHandler: () => onCallSignal, topics: topics, applyGroupInfo: _applyGroupInfo, onMemberJoined: _departures.forget, onMemberRemoved: _departures.applyRemoved, notifications: _localNotifications, chime: _incomingChime, appInForeground: () => appInForeground, activeConversationId: () => _openConversationId, isCatchupEnvelope: (id) => _catchupEnvelopeIds.contains(id), phaseClock: _phaseClock, applyStickerSync: (convoId, payload, sender, mine) async => _stickerSync?.applyInbound(conversationId: convoId, payload: payload, senderDeviceId: sender, myDeviceId: mine));
+  late final MlsReceiver _mlsReceiver = MlsReceiver(restoreContact: _contacts.restore, host: this, crypto: _crypto, api: _api, sessions: _sessions, deviceCache: _deviceCache, appender: _messageAppender, controlSender: _controlSender, appendUnknownPeerEnvelope: _appendUnknownPeerEnvelope, isUnknownPeerPlaceholder: _isUnknownPeerPlaceholder, recordPeerDisplayName: _recordPeerDisplayName, peerAccountFromOneToOneId: _peerAccountFromOneToOneId, retryLog: _retryLog, processedLog: _processedLog, decryptJournal: _decryptJournal, onLostDecrypt: _lostMessages.add, phaseClock: _phaseClock, onGroupChanged: (id) {
     _resender.onGroupChanged(id);
     // A new group can bring one of our devices back, or leave one out.
     unawaited(Future(() => _reconcileOwnDevicesIntoGroups()));
-  }, establishedLog: _groupEstablished, rebuildThrottle: RebuildThrottle(storage: _secureStorage, waits: () => rebuildWaits), onDeadWelcome: () => unawaited(_keyPackageReplenisher.replaceSuspectPool()), onGroupLost: (id) => unawaited(_groupRecovery.requestRejoin(id)), onGroupJoined: (id) => unawaited(_groupRecovery.onJoinedFromWelcome(id)));
-  late final RatchetReceiver _ratchetReceiver = RatchetReceiver(host: this, crypto: _crypto, ratchetCore: _ratchetCore, deviceCache: _deviceCache, appender: _messageAppender, isUnknownPeerPlaceholder: _isUnknownPeerPlaceholder, appendUnknownPeerEnvelope: _appendUnknownPeerEnvelope, warmDeviceCaches: _warmDeviceCaches, requestReestablish: (c, s, m) => _mlsReceiver.maybeReestablish(c, s, m, force: true));
+  }, establishedLog: _groupEstablished, rebuildThrottle: RebuildThrottle(storage: _secureStorage, waits: () => rebuildWaits), onDeadWelcome: () => unawaited(_keyPackageReplenisher.replaceSuspectPool()), onGroupLost: (id) => unawaited(_groupRecovery.requestRejoin(id)), onGroupJoined: (id) {
+    unawaited(_groupRecovery.onJoinedFromWelcome(id));
+    // A newly linked device can reach its siblings from its first group on.
+    unawaited(Future(_tickStickerSync));
+  });
+  late final RatchetReceiver _ratchetReceiver = RatchetReceiver(host: this, crypto: _crypto, ratchetCore: _ratchetCore, deviceCache: _deviceCache, appender: _messageAppender, isUnknownPeerPlaceholder: _isUnknownPeerPlaceholder, appendUnknownPeerEnvelope: _appendUnknownPeerEnvelope, warmDeviceCaches: _warmDeviceCaches, requestReestablish: (c, s, m) => _mlsReceiver.maybeReestablish(c, s, m, force: true), phaseClock: _phaseClock);
   late final RatchetCore _ratchetCore = RatchetCore(crypto: _crypto, api: _api, db: _db, contentTtlSeconds: () => _contentTtlSeconds);
   late final ControlSender _controlSender = ControlSender(onGroupChanged: _noteGroupBuiltHere, host: this, crypto: _crypto, api: _api, sessions: _sessions, ratchetCore: _ratchetCore, deviceCache: _deviceCache, contentTtlSeconds: () => _contentTtlSeconds, migrateMultiDevice: _migrateForControl, fanoutTargets: _multiDeviceTargets);
   late final ReactionService _reactionService = ReactionService(this, onPeerReaction: _notifyPeerReaction);
@@ -2612,7 +3084,14 @@ class ConversationsNotifier extends ChangeNotifier
     secureStorage: _secureStorage,
     mutedKey: mutedConvosKey,
     blockedKey: blockedConvosKey,
+    retainedBlockedIds: () => _contacts.blockedConversationIds,
   );
+  /// What the user removed, so resends and history replays don't restore it.
+  late final DeletedMessageLog _deletedMessages =
+      DeletedMessageLog(_secureStorage);
+  /// Accepted/blocked decisions that outlive a deleted chat.
+  late final ContactBook _contacts =
+      ContactBook(ContactRecordStore(_secureStorage));
   late final GroupManager _groupManager = GroupManager(
     host: this,
     crypto: _crypto,
@@ -2621,15 +3100,30 @@ class ConversationsNotifier extends ChangeNotifier
     myDeviceList: _myDeviceList,
     recordPeerDisplayName: _recordPeerDisplayName,
     contentTtlSeconds: () => _contentTtlSeconds,
+    deviceKey: _groupMemberDirectory.deviceKey,
   );
+  late final GroupMemberDirectory _groupMemberDirectory =
+      GroupMemberDirectory(api: _api, cache: _deviceCache);
   late final CallSignalingService _callSignaling = CallSignalingService(this);
-  late final TypingService _typingService = TypingService(this);
+  late final TypingService _typingService = TypingService(
+    this,
+    sendEnabled: () => _typingIndicatorsEnabledProvider?.call() ?? true,
+    peerDeviceIds: (accountId) => [
+      for (final d in _deviceCache.peerDevices(accountId)) d.deviceId,
+    ],
+  );
   late final ReceiptService _receiptService =
       ReceiptService(this, transportReceipts: _transportReceipts);
   late final ReportService _reportService =
       ReportService(api: _api, db: _db);
   late final RequestDecisionService _requestDecisions =
       RequestDecisionService(this);
+  /// Chat topics: create, rename, delete, and move messages between them.
+  late final TopicService topics = TopicService(this,
+      deleteMessage: deleteMessageLocal,
+      appendSystemEvent: _appendSystemEventLocked,
+      unread: TopicUnreadService(
+          storage: _secureStorage, onChanged: notifyListeners));
   late final DeleteSyncService _deleteSync =
       DeleteSyncService(this, deleteMessageLocal: deleteMessageLocal);
   late final ConversationStateStore _stateStore =
@@ -2641,12 +3135,87 @@ class ConversationsNotifier extends ChangeNotifier
       this,
       settings: _settings,
       store: _stateStore,
-      deleteMessageLocal: deleteMessageLocal);
+      deleteMessageLocal: deleteMessageLocal,
+      onConversationRead: _dismissNotificationsForRead,
+      beforeClear: (id, upToMs) async {
+        final convo = _byId[id];
+        if (convo == null || convo.kind != ConversationKind.oneToOne) return;
+        await _rememberRemoved(convo, upToMs: upToMs);
+      });
   late final ConversationDeleteSyncService _conversationDeleteSync =
       ConversationDeleteSyncService(this,
           sendSelfControlNotifyingSealed: (id, body, onSealed) =>
               _controlSender.sendSelfControl(id, body, onSealed: onSealed),
           deleteConversation: (id) => deleteConversation(id));
+  late final HistorySyncService _historySync = HistorySyncService(
+    this,
+    conversationIds: () => [
+      for (final c in _byId.values)
+        if (c.cryptoMode == CryptoMode.mls) c.id,
+    ],
+    sendSelfControl: (id, body) => _controlSender.sendSelfControl(id, body),
+    replayHistoryTo: (id, deviceId) async {
+      final session = await _sessions.current();
+      if (session == null) return;
+      await _backfillHistoryToDevice(id, session.accountId, deviceId);
+    },
+  );
+
+  /// SecureStorage key for the auto history-request state (per-chat attempts).
+  static const String historyAutoRequestKey = 'history.auto_request';
+
+  /// Makes this device ask for missing history itself, a few times per chat,
+  /// instead of relying on the one-shot hand-off from the phone.
+  late final HistoryAutoRequestService _historyAuto = HistoryAutoRequestService(
+    conversationIds: () => [
+      for (final c in _byId.values)
+        if (c.cryptoMode == CryptoMode.mls) c.id,
+    ],
+    requestConversation: _historySync.requestConversation,
+    load: () => _secureStorage.getString(historyAutoRequestKey),
+    save: (json) => _secureStorage.putString(historyAutoRequestKey, json),
+  );
+
+  /// Asks this account's OTHER devices to replay chat history to this device
+  /// (Settings -> Linked devices). Returns how many chats were asked about.
+  Future<int> requestHistoryFromOtherDevices() => _historySync.requestAll();
+
+  StickerSyncService? _stickerSyncService;
+
+  /// Keeps stickers the same across this account's devices. Null without a
+  /// sticker store (and once disposed).
+  StickerSyncService? get _stickerSync {
+    final store = _stickerStore;
+    if (store == null || _isDisposed) return null;
+    return _stickerSyncService ??= StickerSyncService(
+      store: store,
+      conversationIds: () => [for (final c in _ownDeviceSweepOrder()) c.id],
+      hasOtherDevices: () async {
+        final myDeviceId = await selfDeviceId();
+        final devices = await _deviceCache.myDevices();
+        return devices.any((d) => d.deviceId != myDeviceId);
+      },
+      isOwnDevice: _isMyDeviceWarm,
+      send: (id, body, toDeviceId) => _controlSender.sendSelfControl(id, body,
+          toDeviceId: toDeviceId),
+      upload: (bytes, mimeType) async {
+        final session = await _sessions.current();
+        if (session == null) throw StateError('no session');
+        final descriptor = await _media.upload(
+          kind: MessageKind.image,
+          plaintext: bytes,
+          mimeType: mimeType,
+          authorizedAccountIds: [session.accountId],
+        );
+        return descriptor.toJson();
+      },
+      download: (descriptor) =>
+          _media.download(MediaDescriptor.fromJson(descriptor)),
+    );
+  }
+
+  Future<void> _tickStickerSync() => _stickerSync?.tick() ?? Future<void>.value();
+
   late final GroupDisbandService _groupDisband = GroupDisbandService(this);
   late final AccountDeletionNotice _accountDeletionNotice =
       AccountDeletionNotice(this);
@@ -2743,6 +3312,8 @@ class ConversationsNotifier extends ChangeNotifier
     myDevices: () => _deviceCache.myDevicesSync(),
     warmDeviceCaches: _warmDeviceCaches,
     x25519ForSender: _x25519ForSender,
+    groupMemberKey: (m) => _groupMemberDirectory.deviceKey(
+        m.accountId, m.username, m.deviceId),
     sendControl: (convoId, body) => _controlSender.sendControl(convoId, body),
     sealedEnabled: () => sealedSenderEnabled,
     unauthEnabled: () => unidentifiedAccessEnabled,
@@ -2853,8 +3424,9 @@ class ConversationsNotifier extends ChangeNotifier
           allPeerDevices: allPeerDevices);
 
   @override
-  Future<void> sendSelfControl(String conversationId, String body) =>
-      _controlSender.sendSelfControl(conversationId, body);
+  Future<void> sendSelfControl(String conversationId, String body,
+          {String pushKind = PushKind.silent}) =>
+      _controlSender.sendSelfControl(conversationId, body, pushKind: pushKind);
 
   @override
   Future<void> sendControlNotifyingSealed(String conversationId, String body,
@@ -2863,7 +3435,7 @@ class ConversationsNotifier extends ChangeNotifier
 
   @override
   Future<void> disbandGroupLocally(String conversationId) =>
-      deleteConversation(conversationId, emitLeaveCommits: false);
+      deleteConversation(conversationId, announceLeave: false);
 
   @override
   Future<SubmitMessageResult> submit(SubmitMessagePayload payload) =>
@@ -2918,6 +3490,11 @@ class ConversationsNotifier extends ChangeNotifier
   /// Delegates to [CallSignalingService].
   bool isCallable(String conversationId) =>
       _callSignaling.isCallable(conversationId);
+
+  /// True when [conversationId] is a group you may place/receive a voice call
+  /// in. Delegates to [CallSignalingService].
+  bool isGroupCallable(String conversationId) =>
+      _callSignaling.isGroupCallable(conversationId);
 
   /// Encrypts + submits a call [signal] to the peer of [conversationId].
   /// Delegates to [CallSignalingService].
@@ -2980,6 +3557,74 @@ class ConversationsNotifier extends ChangeNotifier
   /// concurrent-call dedupe). Delegates to [MediaCache].
   Future<List<int>?> mediaBytesFor(ChatMessage m) => _mediaCache.bytesFor(m);
 
+  /// Path of the decrypted media for [m] on disk, streaming a large (chunked)
+  /// object chunk by chunk so it is never fully in memory. [label] names the
+  /// file (kind + extension). Null when [m] has no loadable media.
+  Future<String?> mediaFileFor(
+    ChatMessage m, {
+    required String label,
+    void Function(int doneChunks, int totalChunks)? onProgress,
+  }) =>
+      _mediaFiles.fileFor(m, label: label, onProgress: onProgress);
+
+  /// Browser only: a playable `blob:` URL for a large (chunked) video, built
+  /// chunk by chunk without holding the file in memory. Call [mediaBytesFor]
+  /// first (it discovers that [m] is chunked). Null when [m] isn't chunked.
+  Future<String?> mediaObjectUrlFor(
+    ChatMessage m, {
+    required String mimeType,
+    void Function(int doneChunks, int totalChunks)? onProgress,
+  }) =>
+      _mediaUrls.urlFor(m, mimeType: mimeType, onProgress: onProgress);
+
+  /// Mobile: starts a loopback server that streams a large (chunked) video to
+  /// the player as it is asked for, so playback begins after the first chunk.
+  /// Null when [m] isn't chunked. The caller must [LocalMediaStreamServer.close]
+  /// it. Call [mediaBytesFor] first (it discovers that [m] is chunked).
+  Future<({Uri url, Future<void> Function() close})?> startVideoStream(
+    ChatMessage m,
+  ) async {
+    final manifest = _mediaCache.manifestFor(m.envelopeId);
+    final key = m.mediaKey;
+    if (manifest == null || key == null) return null;
+    final server = LocalMediaStreamServer(
+      manifest: manifest,
+      fetchChunk: (i) =>
+          _chunkedDownloader.fetchChunk(manifest: manifest, key: key, index: i),
+    );
+    final url = await server.start();
+    return (url: url, close: server.close);
+  }
+
+  /// Browser: exposes a large (chunked) video to a `<video>` through the media
+  /// service worker so it plays as it downloads. Null when [m] isn't chunked or
+  /// service workers are unavailable (the caller then builds the whole file).
+  /// Call [mediaBytesFor] first (it discovers that [m] is chunked).
+  Future<WebMediaStream?> startWebVideoStream(
+    ChatMessage m, {
+    String mimeType = 'video/mp4',
+  }) async {
+    final manifest = _mediaCache.manifestFor(m.envelopeId);
+    final key = m.mediaKey;
+    if (manifest == null || key == null) return null;
+    final reader = ChunkRangeReader(
+      manifest: manifest,
+      fetchChunk: (i) =>
+          _chunkedDownloader.fetchChunk(manifest: manifest, key: key, index: i),
+    );
+    final stream = await openWebMediaStream(
+      read: reader.slice,
+      totalSize: manifest.totalSize,
+      mimeType: mimeType,
+    );
+    return stream;
+  }
+
+  /// True once [m] is known to be a large (chunked) object — its decrypted file
+  /// is kept for re-opening rather than deleted after viewing.
+  bool isChunkedMedia(ChatMessage m) =>
+      _mediaCache.manifestFor(m.envelopeId) != null;
+
   /// Decoded first-frame JPEG bytes for a video message (cached). Delegates to
   /// [MediaCache].
   Future<Uint8List?> videoThumbnailFor(ChatMessage m) =>
@@ -3000,6 +3645,14 @@ class ConversationsNotifier extends ChangeNotifier
     // Detached: this is a mirror, never a gate on acking.
     unawaited(_handledEnvelopes.record(envelopeIds));
     _drainAckedIds?.addAll(envelopeIds);
+    _liveGate.forget(envelopeIds);
+    _ackBatcher.add(envelopeIds);
+  }
+
+  late final AckBatcher _ackBatcher =
+      AckBatcher(send: DurableAckSender(database: _db, send: _sendAcks).call);
+
+  Future<void> _sendAcks(List<String> envelopeIds) async {
     if (_ws.sendAckFrame(envelopeIds)) return; // went over the socket
     try {
       await _api.ackMessages(envelopeIds);
@@ -3009,7 +3662,10 @@ class ConversationsNotifier extends ChangeNotifier
     }
   }
 
-  Future<void> _onEnvelope(wire.Envelope env) async {
+  Future<void> _onEnvelope(wire.Envelope env, {bool wasSealed = false}) async {
+    // A push can arrive while the disk load is still running (connect() starts
+    // the socket alongside it); everything below reads the conversation map.
+    if (!_hydrated) await _ensureHydrated();
     // Typing is an ephemeral signal — handle it before the per-conversation
     // lock + session check (no decrypt, no ack, no persistence).
     if (env.envelopeType == wire.EnvelopeType.typing) {
@@ -3023,6 +3679,12 @@ class ConversationsNotifier extends ChangeNotifier
     // same path exactly as if it had arrived in the clear. Unwrap BEFORE the
     // per-conversation lock — the inner conversation isn't known until decoded,
     // and the recursive call takes the right lock for the inner type.
+    if (!wasSealed &&
+        SealedInnerTypePolicy.isRefusedOutsideSeal(env.envelopeType)) {
+      // Sealed-only type arriving bare: forged, drop + ack so it can't loop.
+      await ack([env.envelopeId]);
+      return;
+    }
     if (env.envelopeType == wire.EnvelopeType.sealed) {
       if (_crypto is! SealOpener) {
         // No opener available (shouldn't happen in production) — drop + ack so
@@ -3033,8 +3695,22 @@ class ConversationsNotifier extends ChangeNotifier
       final opener = _crypto as SealOpener;
       wire.Envelope inner;
       try {
-        final innerBytes = await opener.openSealed(env.ciphertext);
+        // Opened ahead of the loop when this envelope was primed (see
+        // [SealedPrefetcher]); a null result or an unprimed envelope takes the
+        // ordinary inline open, which also owns every failure outcome.
+        final prefetched = _sealedPrefetcher.take(env.envelopeId);
+        final innerBytes = await _phaseClock.measure<List<int>>(
+            ReceivePhase.unseal, () async {
+          final ahead = prefetched == null ? null : await prefetched;
+          return ahead ?? await opener.openSealed(env.ciphertext);
+        });
         final rec = SealedInner.decode(innerBytes);
+        if (!SealedInnerTypePolicy.isAllowedInner(rec.envelopeType)) {
+          // Nested seal or a server-originated/ephemeral type smuggled inside:
+          // opened fine but never legitimate, so ack it away (no redelivery).
+          await ack([env.envelopeId]);
+          return;
+        }
         inner = wire.Envelope(
           envelopeId: env.envelopeId,
           version: env.version,
@@ -3075,7 +3751,9 @@ class ConversationsNotifier extends ChangeNotifier
         await _boundUnopenableSealed(env.envelopeId);
         return;
       }
-      return _onEnvelope(inner);
+      // Left unacked if its chat is stuck behind a hung handler.
+      if (!_liveGate.admit(env.envelopeId, inner.conversationId)) return;
+      return _onEnvelope(inner, wasSealed: true);
     }
     // Server-asserted transport "delivered": a recipient device confirmed our
     // pushed envelope physically landed (before it opened the app). The
@@ -3129,7 +3807,7 @@ class ConversationsNotifier extends ChangeNotifier
 
     // Serialize all state-mutation for this conversation behind the lock so
     // a concurrent `sendMessage` can't race with this decrypt.
-    return _runLocked(convoId, () async {
+    return _runReceiveLocked(convoId, () async {
       // Residue for a group the user deleted. We hold no MLS group for it any
       // more, so this can never decrypt — and the group placeholder paths
       // never ack, so leaving it alone means it re-creates the conversation on
@@ -3168,6 +3846,9 @@ class ConversationsNotifier extends ChangeNotifier
   }
 
 
+  late final GroupRosterAuthority _groupRosterAuthority = GroupRosterAuthority(
+      mlsMemberDeviceIds: (id) => _crypto.groupMemberDeviceIds(id));
+
   /// Applies a received [SystemEventKind.groupInfo] roster broadcast:
   /// populates the conversation's group name + members from the metadata
   /// MLS itself can't carry. The current device is marked `isSelf` by
@@ -3183,7 +3864,15 @@ class ConversationsNotifier extends ChangeNotifier
     if (selfDeviceId != null && senderDeviceId == selfDeviceId) return;
     final convo = _byId[convoId];
     if (convo == null) return;
-    final roster = ev.members ?? const [];
+    final decision = await _groupRosterAuthority.evaluate(
+      convo: convo,
+      senderDeviceId: senderDeviceId,
+      selfAccountId: session?.accountId,
+      event: ev,
+    );
+    if (!decision.accepted) return;
+    final fullAuthority = decision.verdict == GroupRosterVerdict.applyFull;
+    final roster = decision.roster;
     final members = [
       for (final m in roster)
         GroupMember(
@@ -3219,7 +3908,8 @@ class ConversationsNotifier extends ChangeNotifier
     // "unknown peer" stub under the group id — a successfully decrypted
     // group_info is cryptographic proof this IS a group, so rebuild the row
     // group-kind (copyWith pins `kind`), clearing the stub's junk peer fields.
-    var base = convo;
+    // Re-read: the chat may have changed while the roster was checked.
+    var base = _byId[convoId] ?? convo;
     if (base.kind != ConversationKind.group && convoId.startsWith('group:')) {
       base = Conversation(
         id: base.id,
@@ -3247,12 +3937,14 @@ class ConversationsNotifier extends ChangeNotifier
       );
     }
     final updated = base.copyWith(
-      groupName: (ev.groupName ?? '').isNotEmpty ? ev.groupName : base.groupName,
-      groupAvatar: (ev.groupAvatar ?? '').isNotEmpty
+      groupName: fullAuthority && (ev.groupName ?? '').isNotEmpty
+          ? ev.groupName
+          : base.groupName,
+      groupAvatar: fullAuthority && (ev.groupAvatar ?? '').isNotEmpty
           ? ev.groupAvatar
           : base.groupAvatar,
       members: members.isNotEmpty ? members : base.members,
-      mlsEpoch: ev.epoch ?? base.mlsEpoch,
+      mlsEpoch: fullAuthority ? (ev.epoch ?? base.mlsEpoch) : base.mlsEpoch,
     );
     _byId[convoId] = updated;
     await _db.upsertConversation(updated);
@@ -3326,7 +4018,7 @@ class ConversationsNotifier extends ChangeNotifier
       return false; // Offline: the envelope stays and is retried.
     }
     _recordPeerDisplayName(peer);
-    final convo = Conversation(
+    var convo = Conversation(
       id: env.conversationId,
       peerUsername: peer.username,
       peerAccountId: peer.accountId,
@@ -3336,6 +4028,7 @@ class ConversationsNotifier extends ChangeNotifier
       messages: const [],
       unreadCount: 0,
     );
+    convo = _contacts.restore(convo, peer.accountId, userInitiated: true);
     _byId[convo.id] = convo;
     await _db.upsertConversation(convo);
     notifyListeners();
@@ -3427,7 +4120,11 @@ class ConversationsNotifier extends ChangeNotifier
     }
 
     final convoId = env.conversationId;
-    final placeholder = Conversation(
+    final session = await _sessions.current();
+    final knownPeer = session == null
+        ? ''
+        : _peerAccountFromOneToOneId(convoId, session.accountId);
+    var placeholder = Conversation(
       id: convoId,
       peerUsername: 'unknown',
       peerAccountId: '',
@@ -3451,6 +4148,11 @@ class ConversationsNotifier extends ChangeNotifier
       // user reaching out themselves) clears it.
       pending: true,
     );
+    placeholder = _contacts.restore(placeholder, knownPeer);
+    // Nothing of a blocked contact's is shown, not even that it arrived.
+    if (placeholder.blocked) {
+      placeholder = placeholder.copyWith(messages: const [], unreadCount: 0);
+    }
     _byId[convoId] = placeholder;
     await _db.upsertConversation(placeholder);
     notifyListeners();
@@ -3514,7 +4216,7 @@ class ConversationsNotifier extends ChangeNotifier
           .firstOrNull;
       final peerX25519 = senderX25519 ?? account.x25519PubKey;
 
-      final convo = Conversation(
+      var convo = Conversation(
         id: expectedId,
         peerUsername: account.username,
         peerAccountId: account.accountId,
@@ -3529,8 +4231,11 @@ class ConversationsNotifier extends ChangeNotifier
         // this sender, so the composer stays locked until they accept.
         pending: true,
       );
+      // ...unless we already decided about them before the chat was deleted.
+      convo = _contacts.restore(convo, account.accountId);
       _byId[expectedId] = convo;
       await _db.upsertConversation(convo);
+      if (convo.blocked) await _settings.persistBlockedSet();
       final initialState = await _crypto.initConversationCrypto(
         conversationId: expectedId,
         peerX25519PubKey: peerX25519,
@@ -3580,8 +4285,8 @@ class ConversationsNotifier extends ChangeNotifier
   }
 
   /// Leaves every group this account is in, best-effort. Used before account
-  /// deletion: the server cannot see MLS membership, so unless we commit our
-  /// own removal the other members keep our leaf (and name) forever. Each
+  /// deletion: the server cannot see MLS membership, so unless we tell the
+  /// members they keep our leaf (and name) forever. Each
   /// group is independent — one failing (offline, already removed) must not
   /// stop the rest. Returns the number of groups that could NOT be left.
   Future<int> leaveAllGroups() async {
@@ -3606,19 +4311,21 @@ class ConversationsNotifier extends ChangeNotifier
         failed++;
       }
     }
+    // The account is about to go, and the queued notices with it.
+    await _leaveAnnouncer.settled();
     return failed;
   }
 
   /// Remove [targetDeviceId] from the group conversation [conversationId].
-  /// Covers both admin-initiated remove AND self-leave (when target == own
-  /// deviceId).
+  /// Targeting our own account means leaving (see [deleteConversation]).
   ///
-  /// Wire effects (spec §10.6):
+  /// Wire effects of removing someone else (spec §10.6):
   /// 1. `_crypto.removeMember(...)` → Commit bytes.
   /// 2. Fan-out Commit to ALL pre-remove devices (including the removed device).
-  /// 3a. Self-leave: delete the local conversation entirely.
-  /// 3b. Admin-remove: broadcast a `member_removed` system event to remaining
-  ///     members, update local state.
+  /// 3. Broadcast a `member_removed` system event to the remaining members.
+  ///
+  /// A copy that cannot be sent is retried later rather than failing the whole
+  /// removal, which is already applied here.
   ///
   /// Throws [StateError] if the conversation does not exist, is not a group,
   /// or the target is not a member.
@@ -3627,94 +4334,38 @@ class ConversationsNotifier extends ChangeNotifier
     required String conversationId,
     required String targetDeviceId,
   }) async {
+    final group = _byId[conversationId];
+    if (group == null || group.kind != ConversationKind.group) {
+      throw StateError('not a group conversation: $conversationId');
+    }
+    final session = await _sessions.current();
+    if (session == null) {
+      throw StateError('removeMemberFromGroup requires active session');
+    }
+    final leaving = group.members.any((m) =>
+        m.deviceId == targetDeviceId && m.accountId == session.accountId);
+    // MLS forbids committing our own removal: leave, and a member removes us.
+    if (leaving) return deleteConversation(conversationId);
     return _runLocked(conversationId, () async {
       final convo = _byId[conversationId];
-      if (convo == null || convo.kind != ConversationKind.group) {
-        throw StateError('not a group conversation: $conversationId');
-      }
+      if (convo == null) return;
       final target = convo.members.firstWhere(
         (m) => m.deviceId == targetDeviceId,
         orElse: () => throw StateError('no such member: $targetDeviceId'),
       );
-      final session = await _sessions.current();
-      if (session == null) {
-        throw StateError('removeMemberFromGroup requires active session');
-      }
       // A "member" is an ACCOUNT, not a single device — removing one evicts all
-      // of that account's device leaves. Removing our own account = leaving.
-      final isSelf = target.accountId == session.accountId;
-
-      // Every device leaf of the target account. Put OUR OWN current device
-      // last: removing ourselves first would drop us from the group and we
-      // couldn't produce the remaining Commits.
-      final targetDeviceIds = convo.members
-          .where((m) => m.accountId == target.accountId)
-          .map((m) => m.deviceId)
-          .toList()
-        ..sort((a, b) =>
-            a == session.deviceId ? 1 : (b == session.deviceId ? -1 : 0));
-
-      // Capture pre-remove device list for the Commit fan-out. The removed
-      // devices must receive the Commit too so they can process their removal.
-      final preRemoveDeviceTuples = convo.members
-          .map((m) => (m.accountId, m.deviceId))
-          .toList();
-
-      // One Commit per removed leaf (no native bulk-remove). Apply locally and
-      // fan each to every pre-remove device IN ORDER so all members advance in
-      // lock-step; an already-removed device simply drops the later Commits.
-      for (final devId in targetDeviceIds) {
-        final List<int> commit;
-        try {
-          commit = await _crypto.removeMember(
-            groupId: conversationId,
-            targetDeviceId: devId,
-          );
-        } catch (e) {
-          // The leaf is already gone from our MLS group (a previous attempt
-          // applied the Commit locally, then failed during fan-out) — nothing
-          // left to commit; just fall through and repair the projection.
-          if (e.toString().contains('keyPackage references')) continue;
-          rethrow;
-        }
-        for (final (accId, dId) in preRemoveDeviceTuples) {
-          try {
-            await _api.submitMessage(SubmitMessagePayload(
-              conversationId: conversationId,
-              envelopeType: wire.EnvelopeType.mlsHandshake,
-              recipientAccountId: accId,
-              recipientDeviceId: dId,
-              ciphertext: commit,
-            ));
-          } on ApiError catch (e) {
-            // 404 = recipient account/device no longer exists (deleted
-            // account, revoked device). It can't process the Commit anyway —
-            // aborting here would leave the remaining members unreached and
-            // out of epoch sync.
-            if (e.statusCode != 404) rethrow;
-          }
-        }
-      }
-
-      if (isSelf) {
-        // Self-leave: delete the conversation entirely. Our devices can no
-        // longer participate, so drop the local MLS group and tombstone the id
-        // — anything already queued for us server-side is undecryptable now,
-        // and the group placeholder paths would otherwise re-create the chat
-        // from it on every catchup.
-        try {
-          await _crypto.wipeGroup(conversationId);
-        } catch (_) {/* already gone */}
-        _deletedGroupIds.add(conversationId);
-        try {
-          await _db.markGroupDeleted(conversationId);
-        } catch (_) {/* best-effort; the in-memory gate still holds this run */}
-        await _db.deleteGroupMembersForConversation(conversationId);
-        await _db.deleteConversation(conversationId);
-        _byId.remove(conversationId);
-        notifyListeners();
-        return;
-      }
+      // of that account's device leaves, one Commit each.
+      await _leafRemover.remove(
+        conversationId: conversationId,
+        deviceIds: [
+          for (final m in convo.members)
+            if (m.accountId == target.accountId) m.deviceId,
+        ],
+        // The removed devices get the Commits too, to process their removal.
+        recipients: [
+          for (final m in convo.members) (m.accountId, m.deviceId),
+        ],
+      );
 
       // 2. Update local membership projection (admin-remove path) — drop every
       //    device of the removed account.
@@ -3742,16 +4393,17 @@ class ConversationsNotifier extends ChangeNotifier
         groupId: conversationId,
         plaintext: plaintext,
       );
-      for (final m in remaining) {
-        await _api.submitMessage(SubmitMessagePayload(
-          conversationId: conversationId,
-          envelopeType: wire.EnvelopeType.mlsApplication,
-          recipientAccountId: m.accountId,
-          recipientDeviceId: m.deviceId,
-          ciphertext: ciphertext,
-          ttlSeconds: _contentTtlSeconds,
-        ));
-      }
+      await _fanoutLegRetry.sendHeld(await _fanoutLegRetry.holdAll([
+        for (final m in remaining)
+          SubmitMessagePayload(
+            conversationId: conversationId,
+            envelopeType: wire.EnvelopeType.mlsApplication,
+            recipientAccountId: m.accountId,
+            recipientDeviceId: m.deviceId,
+            ciphertext: ciphertext,
+            ttlSeconds: _contentTtlSeconds,
+          ),
+      ]));
 
       // 4. Persist updated convo.
       final updated = Conversation(
@@ -3761,7 +4413,7 @@ class ConversationsNotifier extends ChangeNotifier
         peerDeviceId: convo.peerDeviceId,
         peerIdentityPubKey: convo.peerIdentityPubKey,
         peerX25519PubKey: convo.peerX25519PubKey,
-        messages: convo.messages,
+        messages: _byId[conversationId]?.messages ?? convo.messages,
         unreadCount: convo.unreadCount,
         verified: convo.verified,
         hasMoreOlderMessages: convo.hasMoreOlderMessages,
@@ -3779,138 +4431,146 @@ class ConversationsNotifier extends ChangeNotifier
     });
   }
 
-  /// Fans a removal Commit for every one of THIS account's device leaves in
-  /// [convo] out to the whole pre-leave roster — the wire half of leaving a
-  /// group. Used by [deleteConversation], where "delete" means "leave": the
-  /// local row disappearing is invisible to everyone else, so without this the
-  /// peers' rosters (and the MLS tree) keep this account as a member and keep
-  /// addressing it, which is what made a deleted group keep coming back.
+  /// Best-effort cleanup after one of THIS account's devices is revoked: remove
+  /// its MLS leaf from every group/1:1 it belongs to, so no dead leaf lingers
+  /// in the tree. Each removal is a Commit fanned to the remaining member
+  /// devices (never the revoked device or our own current device). A group the
+  /// device isn't in just throws and is skipped.
   ///
-  /// Entirely best-effort and never throws: the user asked to delete the
-  /// conversation, and a failed Commit (offline, group state already gone)
-  /// must not block that. Our own current device leaf goes LAST — removing it
-  /// first would evict us from the group before we could produce the remaining
-  /// Commits. Callers must invoke this BEFORE wiping the local MLS group.
-  ///
-  /// The Commits are MINTED inline (local CoreCrypto, fast, and it has to
-  /// happen before the group is wiped) but SENT fire-and-forget: the delete is
-  /// a local action behind a UI spinner, and an offline device must not hold it
-  /// hostage to one connect-timeout per recipient device.
-  Future<void> _emitSelfLeaveCommits(Conversation convo) async {
-    if (convo.kind != ConversationKind.group) return;
-    if (convo.members.isEmpty) return;
-    try {
-      final session = await _sessions.current();
-      if (session == null) return;
-      final myLeaves = convo.members
-          .where((m) => m.accountId == session.accountId)
-          .map((m) => m.deviceId)
-          .toList()
-        ..sort((a, b) =>
-            a == session.deviceId ? 1 : (b == session.deviceId ? -1 : 0));
-      if (myLeaves.isEmpty) return;
-      // Everyone who must learn we left, ourselves excluded.
-      final recipients = convo.members
-          .where((m) => m.deviceId != session.deviceId)
-          .map((m) => (m.accountId, m.deviceId))
-          .toList();
-      if (recipients.isEmpty) return;
-      final commits = <List<int>>[];
-      for (final devId in myLeaves) {
-        try {
-          commits.add(await _crypto.removeMember(
-            groupId: convo.id,
-            targetDeviceId: devId,
-          ));
-        } catch (e) {
-          debugPrint('leave-group: commit for $devId failed on ${convo.id}: $e');
-        }
+  /// 1:1s are left to [_removeDeadMembers], which lets exactly one device act:
+  /// this device removing the leaf while that one does too forks the group.
+  Future<void> removeRevokedDeviceFromGroups(String revokedDeviceId) async {
+    final session = await _sessions.current();
+    if (session == null || revokedDeviceId == session.deviceId) return;
+    for (final convo in _byId.values.toList()) {
+      if (convo.cryptoMode != CryptoMode.mls ||
+          convo.kind == ConversationKind.oneToOne) {
+        continue;
       }
-      if (commits.isEmpty) return;
-      unawaited(_fanOutLeaveCommits(convo.id, commits, recipients));
-    } catch (e) {
-      debugPrint('leave-group: aborted on ${convo.id}: $e');
+      await _removeMemberFromConversation(convo.id, revokedDeviceId, session);
     }
+    _deviceCache.clearMyDevices();
+    unawaited(_reconcileOwnDevicesIntoGroups());
   }
 
-  /// Ships the already-minted leave [commits] for [conversationId] to every
-  /// [recipients] device, in order so members advance in lock-step. Detached
-  /// from the delete (see [_emitSelfLeaveCommits]); never throws.
-  Future<void> _fanOutLeaveCommits(
+  /// Removes [revokedDeviceId]'s leaf from [conversationId]'s MLS group and
+  /// sends the Commit to every other member device (never the removed one or
+  /// this one). A group it isn't in just throws, and is skipped.
+  Future<void> _removeMemberFromConversation(
     String conversationId,
-    List<List<int>> commits,
-    List<(String, String)> recipients,
+    String revokedDeviceId,
+    JwtSession session,
   ) async {
-    for (final commit in commits) {
+    final convo = _byId[conversationId];
+    if (convo == null) return;
+    await _runLocked(convo.id, () async {
+      final live = _byId[convo.id];
+      if (live == null || live.cryptoMode != CryptoMode.mls) return;
+      final List<int> commit;
+      try {
+        commit = await _crypto.removeMember(
+            groupId: convo.id, targetDeviceId: revokedDeviceId);
+      } catch (_) {
+        return; // not a member of this group — nothing to evict
+      }
+      final recipients = live.kind == ConversationKind.group
+          ? [for (final m in live.members) (m.accountId, m.deviceId)]
+          : (await _mlsFanoutRecipients(live))
+              .map((r) => (r.accountId, r.deviceId))
+              .toList();
       for (final (accId, devId) in recipients) {
+        if (devId == revokedDeviceId || devId == session.deviceId) continue;
         try {
           await _api.submitMessage(SubmitMessagePayload(
-            conversationId: conversationId,
+            conversationId: convo.id,
             envelopeType: wire.EnvelopeType.mlsHandshake,
             recipientAccountId: accId,
             recipientDeviceId: devId,
             ciphertext: commit,
           ));
         } catch (e) {
-          debugPrint('leave-group: commit to $devId failed on '
-              '$conversationId: $e');
+          debugPrint('revoke cleanup: commit to $devId failed: $e');
         }
       }
-    }
-  }
-
-  /// Best-effort cleanup after one of THIS account's devices is revoked: remove
-  /// its MLS leaf from every group/1:1 it belongs to, so no dead leaf lingers
-  /// in the tree. Each removal is a Commit fanned to the remaining member
-  /// devices (never the revoked device or our own current device). A group the
-  /// device isn't in just throws and is skipped.
-  Future<void> removeRevokedDeviceFromGroups(String revokedDeviceId) async {
-    final session = await _sessions.current();
-    if (session == null || revokedDeviceId == session.deviceId) return;
-    for (final convo in _byId.values.toList()) {
-      if (convo.cryptoMode != CryptoMode.mls) continue;
-      await _runLocked(convo.id, () async {
-        final live = _byId[convo.id];
-        if (live == null || live.cryptoMode != CryptoMode.mls) return;
-        final List<int> commit;
-        try {
-          commit = await _crypto.removeMember(
-              groupId: convo.id, targetDeviceId: revokedDeviceId);
-        } catch (_) {
-          return; // not a member of this group — nothing to evict
-        }
-        final recipients = live.kind == ConversationKind.group
-            ? [for (final m in live.members) (m.accountId, m.deviceId)]
-            : (await _mlsFanoutRecipients(live))
-                .map((r) => (r.accountId, r.deviceId))
-                .toList();
-        for (final (accId, devId) in recipients) {
-          if (devId == revokedDeviceId || devId == session.deviceId) continue;
-          try {
-            await _api.submitMessage(SubmitMessagePayload(
-              conversationId: convo.id,
-              envelopeType: wire.EnvelopeType.mlsHandshake,
-              recipientAccountId: accId,
-              recipientDeviceId: devId,
-              ciphertext: commit,
-            ));
-          } catch (e) {
-            debugPrint('revoke cleanup: commit to $devId failed: $e');
-          }
-        }
-        // Drop the revoked device from a group's member projection.
-        if (live.kind == ConversationKind.group &&
-            live.members.any((m) => m.deviceId == revokedDeviceId)) {
-          final remaining = live.members
-              .where((m) => m.deviceId != revokedDeviceId)
-              .toList();
-          final epoch = await _crypto.currentEpoch(convo.id);
-          _byId[convo.id] = live.copyWith(members: remaining, mlsEpoch: epoch);
-          await _db.upsertGroupMembers(convo.id, remaining);
+      // Drop the revoked device from a group's member projection.
+      if (live.kind == ConversationKind.group &&
+          live.members.any((m) => m.deviceId == revokedDeviceId)) {
+        final remaining = live.members
+            .where((m) => m.deviceId != revokedDeviceId)
+            .toList();
+        final epoch = await _crypto.currentEpoch(convo.id);
+        _byId[convo.id] = (_byId[convo.id] ?? live)
+            .copyWith(members: remaining, mlsEpoch: epoch);
+        await _db.upsertGroupMembers(convo.id, remaining);
+        await _db.updateConversationGroupFields(convo.id, mlsEpoch: epoch);
+        notifyListeners();
+      } else {
+        final epoch = await _crypto.currentEpoch(convo.id);
+        if (live.mlsEpoch != epoch) {
+          _byId[convo.id] =
+              (_byId[convo.id] ?? live).copyWith(mlsEpoch: epoch);
           await _db.updateConversationGroupFields(convo.id, mlsEpoch: epoch);
           notifyListeners();
         }
-      });
+      }
+    });
+  }
+
+  /// Takes members that belong to no active device (a revoked web or phone)
+  /// out of each MLS 1:1 we lead. Linking a web device revokes the previous
+  /// one on the server, and nothing used to remove its leaf, so every send kept
+  /// addressing it. [DeadMemberFinder] picks the single device that acts.
+  Future<void> _removeDeadMembers(JwtSession session) async {
+    for (final convo in _byId.values.toList()) {
+      if (convo.cryptoMode != CryptoMode.mls ||
+          convo.kind != ConversationKind.oneToOne ||
+          convo.peerAccountId.isEmpty ||
+          session.accountId.compareTo(convo.peerAccountId) > 0) {
+        continue;
+      }
+      final Set<String> members;
+      try {
+        members = await _crypto.groupMemberDeviceIds(convo.id);
+      } catch (_) {
+        continue;
+      }
+      if (!members.contains(session.deviceId)) continue;
+      final known = {
+        for (final d in await _myDeviceList()) d.deviceId,
+        for (final d in _deviceCache.peerDevices(convo.peerAccountId))
+          d.deviceId,
+      };
+      if (members.difference(known).isEmpty) continue;
+      // Both lists FRESH, read after the members: a stale one could miss a
+      // device linked a moment ago and remove it.
+      final Set<String> mine;
+      final Set<String> peer;
+      try {
+        _deviceCache.clearMyDevices();
+        mine = {for (final d in await _myDeviceList()) d.deviceId};
+        _recordPeerDisplayName(await _api
+            .lookupAccount(convo.peerUsername)
+            .timeout(const Duration(seconds: 5)));
+        peer = {
+          for (final d in _deviceCache.peerDevices(convo.peerAccountId))
+            d.deviceId,
+        };
+      } catch (e) {
+        debugPrint('dead members: directory read for ${convo.id} failed: $e');
+        continue;
+      }
+      if (mine.isEmpty) continue;
+      final dead = DeadMemberFinder.find(
+        memberDeviceIds: members,
+        myDeviceIds: mine,
+        peerDeviceIds: peer,
+        myDeviceId: session.deviceId,
+        myAccountId: session.accountId,
+        peerAccountId: convo.peerAccountId,
+      );
+      for (final id in dead) {
+        await _removeMemberFromConversation(convo.id, id, session);
+      }
     }
   }
 
@@ -4002,6 +4662,8 @@ class ConversationsNotifier extends ChangeNotifier
       uploading: uploading,
       pendingUploadKey: pendingKey,
       viewOnce: viewOnce,
+      placement: TopicPlacement(topics.topicForNewMessage(conversationId,
+          replyToId: replyToEnvelopeId)),
     );
     // Re-read the convo AFTER the staging write — multiple concurrent
     // [_insertOptimisticMessage] calls each yield at the writeEncrypted
@@ -4072,8 +4734,45 @@ class ConversationsNotifier extends ChangeNotifier
   /// delivered to each. Warms the peer-device cache on a cold miss; falls back
   /// to the single primary peer device when no device list is available (the
   /// single-device case, byte-identical to the pre-multi-device behaviour).
+  ///
+  /// Once the group exists, it is who is REALLY in it that decides (CoreCrypto's
+  /// member list): a listed device that isn't a member can't open the copy, and
+  /// its failed decrypt pushes it toward rebuilding a group that works, while a
+  /// member missing from a stale directory would never get the message. The
+  /// directory is only the fallback, for when the group can't be read.
   Future<List<({String accountId, String deviceId})>> _mlsFanoutRecipients(
       Conversation convo) async {
+    final directory = await _directoryFanoutRecipients(convo);
+    final session = await _sessions.current();
+    if (session == null || convo.cryptoMode != CryptoMode.mls) return directory;
+    final Set<String> members;
+    try {
+      members = await _crypto.groupMemberDeviceIds(convo.id);
+    } catch (_) {
+      return directory;
+    }
+    // ignore: avoid_print
+    print('fanout ${convo.id}: members=$members '
+        'directory=${[for (final r in directory) r.deviceId]}');
+    if (members.isEmpty) return directory;
+    final known = {for (final r in directory) r.deviceId: r};
+    return [
+      for (final id in members)
+        if (id != session.deviceId)
+          known[id] ??
+              (
+                accountId: _deviceCache.isMyDevice(id, session.deviceId)
+                    ? session.accountId
+                    : convo.peerAccountId,
+                deviceId: id,
+              ),
+    ];
+  }
+
+  /// The fan-out addresses the device directory gives for [convo]: every device
+  /// of the peer plus our own other devices.
+  Future<List<({String accountId, String deviceId})>>
+      _directoryFanoutRecipients(Conversation convo) async {
     final session = await _sessions.current();
     var peerDevices =
         _deviceCache.peerDevices(convo.peerAccountId);
@@ -4293,14 +4992,43 @@ class ConversationsNotifier extends ChangeNotifier
     }
     if (peerPkgs.isEmpty) return null;
 
-    // Own other devices (self-sync). Best-effort — a failure leaves them out for
-    // now, and the sweep [_noteGroupBuiltHere] starts adds them right after.
-    var ownPkgs = const <DeviceKeyPackageResult>[];
+    // Own other devices (self-sync). A device that merely has no package yet is
+    // left out and added by the sweep [_noteGroupBuiltHere] starts. But if the
+    // lookup itself FAILED while we have other devices, don't build: a group of
+    // just us and the peer strands every sibling, and the rebuild that puts them
+    // back voids whatever was sent meanwhile. Seen 2026-11-07: a web tab built
+    // {web, peer} twice in 25s, then a phone rebuilt with everyone, twice, and
+    // each device kept a different subset of the messages. Staying on ratchet
+    // delivers to all of them, and the next send tries again.
+    final List<DeviceKeyPackageResult> ownPkgs;
     try {
       ownPkgs = (await _api.lookupDeviceKeyPackages(session.username))
           .where((d) => d.deviceId != session.deviceId)
           .toList(growable: false);
-    } catch (_) {/* keep empty */}
+    } catch (e) {
+      final hasSiblings = (await _myDeviceList())
+          .any((d) => d.deviceId != session.deviceId);
+      if (hasSiblings) {
+        debugPrint('mls migrate: own key packages unavailable ($e); '
+            'not building ${convo.id} without our other devices');
+        return null;
+      }
+      return _migrateAllDevicesWithPackages(
+          convo, wireBody, session, peerPkgs, const [], pushKindOverride);
+    }
+    return _migrateAllDevicesWithPackages(
+        convo, wireBody, session, peerPkgs, ownPkgs, pushKindOverride);
+  }
+
+  /// [_migrateAllDevicesToMls] once every package it will use is in hand.
+  Future<SubmitMessageResult?> _migrateAllDevicesWithPackages(
+    Conversation convo,
+    String wireBody,
+    JwtSession session,
+    List<DeviceKeyPackageResult> peerPkgs,
+    List<DeviceKeyPackageResult> ownPkgs,
+    String? pushKindOverride,
+  ) async {
 
     final groupId = await _crypto.createGroup(conversationId: convo.id);
     if (groupId != convo.id) {
@@ -4370,7 +5098,8 @@ class ConversationsNotifier extends ChangeNotifier
     //    retry re-ran createGroup and sent the peer a brand-new Welcome — five
     //    in four minutes — and the peer's catch-up replaced its group on each
     //    one, voiding every message sent under the earlier groups.
-    final migrated = convo.copyWith(cryptoMode: CryptoMode.mls);
+    final migrated =
+        (_byId[convo.id] ?? convo).copyWith(cryptoMode: CryptoMode.mls);
     _byId[convo.id] = migrated;
     _siblingDeferredAt.remove(convo.id);
     await _db.upsertConversation(migrated);
@@ -4494,16 +5223,15 @@ class ConversationsNotifier extends ChangeNotifier
   Future<void> _reconcileOwnDevicesIntoGroupsOnce(int maxRank) async {
     final session = await _sessions.current();
     if (session == null) return;
+    // First take out devices that are gone, so an add that follows a re-link
+    // (old web revoked, new one linked) leaves a clean group.
+    await _removeDeadMembers(session);
     final myDevices = await _myDeviceList();
     if (myDevices.length < 2) return;
     final now = DateTime.now();
     int? nextRank;
-    for (final convo in _byId.values.toList()) {
-      if (convo.cryptoMode != CryptoMode.mls ||
-          (convo.kind != ConversationKind.oneToOne &&
-              convo.kind != ConversationKind.group)) {
-        continue;
-      }
+    final pending = <PendingOwnDeviceAdd>[];
+    for (final convo in _ownDeviceSweepOrder()) {
       final Set<String> members;
       try {
         members = await _crypto.groupMemberDeviceIds(convo.id);
@@ -4528,7 +5256,10 @@ class ConversationsNotifier extends ChangeNotifier
           if (!(_ownDeviceRetryAt[d.deviceId]?.isAfter(now) ?? false)) d,
       ];
       if (wanted.isEmpty) continue;
-      await _addOwnDevicesToConversation(convo, session, wanted, members, now);
+      pending.add(PendingOwnDeviceAdd(conversation: convo, devices: wanted));
+    }
+    if (pending.isNotEmpty) {
+      await _addOwnDevicesToConversations(session, pending, now);
     }
     if (nextRank != null && _ownDeviceRankTimer == null) {
       final rank = nextRank;
@@ -4539,57 +5270,136 @@ class ConversationsNotifier extends ChangeNotifier
     }
   }
 
-  Future<void> _addOwnDevicesToConversation(
-    Conversation convo,
+  /// MLS conversations the own-device sweep looks at, most recently active
+  /// first: a phone is often put away seconds after linking, so the chats that
+  /// matter most must be the ones that make it across.
+  List<Conversation> _ownDeviceSweepOrder() {
+    final convos = [
+      for (final c in _byId.values)
+        if (c.cryptoMode == CryptoMode.mls &&
+            (c.kind == ConversationKind.oneToOne ||
+                c.kind == ConversationKind.group))
+          c,
+    ];
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    convos.sort((a, b) => (b.lastMessage?.serverTs ?? epoch)
+        .compareTo(a.lastMessage?.serverTs ?? epoch));
+    return convos;
+  }
+
+  late final OwnDeviceKeyPackagePool _ownDeviceKeyPackages =
+      OwnDeviceKeyPackagePool(
+    lookupAll: _api.lookupDeviceKeyPackages,
+    claim: switch (_api) {
+      final OwnDeviceKeyPackageClaimer c => c.claimOwnDeviceKeyPackages,
+      _ => null,
+    },
+  );
+
+  final ValueNotifier<OwnDeviceSyncProgress?> _ownDeviceSync =
+      ValueNotifier<OwnDeviceSyncProgress?>(null);
+
+  /// Progress of handing this device's chats to a newly linked sibling, or null
+  /// when none is running. The linked-devices screen shows it so the user keeps
+  /// the app open until it finishes.
+  ValueListenable<OwnDeviceSyncProgress?> get ownDeviceSyncProgress =>
+      _ownDeviceSync;
+
+  void _advanceOwnDeviceSync() {
+    final p = _ownDeviceSync.value;
+    if (p != null) _ownDeviceSync.value = p.advanced();
+  }
+
+  /// Adds our missing devices to every conversation in [pending], in two
+  /// phases. Membership first, for ALL conversations: from that moment new
+  /// messages reach the device, and it is the part that needs this device
+  /// online. History and chat state follow. Packages for the whole sweep come
+  /// from one claim up front instead of one lookup per conversation.
+  Future<void> _addOwnDevicesToConversations(
     JwtSession session,
-    List<Device> wanted,
-    Set<String> members,
+    List<PendingOwnDeviceAdd> pending,
     DateTime now,
   ) async {
-    // Fresh packages per conversation: a package is single-use, and reusing one
-    // makes every Welcome after the first invalid.
-    final Map<String, List<int>> kpByDevice;
+    final needed = <String, int>{};
+    for (final p in pending) {
+      for (final d in p.devices) {
+        needed[d.deviceId] = (needed[d.deviceId] ?? 0) + 1;
+      }
+    }
+    // Fresh package per (conversation, device): a package is single-use, and
+    // reusing one makes every Welcome after the first invalid.
+    final Map<String, List<List<int>>> packages;
     try {
-      final myKps = await _api.lookupDeviceKeyPackages(session.username);
-      kpByDevice = {for (final k in myKps) k.deviceId: k.keyPackage};
+      packages = await _ownDeviceKeyPackages.take(
+          username: session.username, needed: needed);
     } catch (e) {
       // A bad connection, which is when rebuilds leave devices out: try again
       // soon rather than at the next reconnect.
-      debugPrint('reconcile: key-package fetch for ${convo.id} failed: $e');
-      for (final d in wanted) {
-        _ownDeviceNoPackage(d.deviceId, now);
+      debugPrint('reconcile: key-package fetch failed: $e');
+      for (final id in needed.keys) {
+        _ownDeviceNoPackage(id, now);
       }
       return;
     }
-    for (final device in wanted) {
-      final kp = kpByDevice[device.deviceId];
-      if (kp == null) {
-        _ownDeviceNoPackage(device.deviceId, now);
-        continue;
-      }
-      try {
-        if (convo.kind == ConversationKind.group) {
-          await _groupManager.addOwnDeviceToGroup(
-              conversationId: convo.id, newDevice: device, keyPackage: kp);
-        } else {
-          await _addDeviceToOneToOneGroup(
-              convo.id, session.accountId, device.deviceId, kp);
+    _ownDeviceSync.value =
+        OwnDeviceSyncProgress(done: 0, total: pending.length * 2);
+    try {
+      final outOfPackages = <String>{};
+      final added = <PendingOwnDeviceAdd>[];
+      for (final p in pending) {
+        final convo = p.conversation;
+        final addedHere = <Device>[];
+        for (final device in p.devices) {
+          final kps = packages[device.deviceId];
+          if (kps == null || kps.isEmpty) {
+            if (outOfPackages.add(device.deviceId)) {
+              _ownDeviceNoPackage(device.deviceId, now);
+            }
+            continue;
+          }
+          final kp = kps.removeLast();
+          try {
+            if (convo.kind == ConversationKind.group) {
+              await _groupManager.addOwnDeviceToGroup(
+                  conversationId: convo.id, newDevice: device, keyPackage: kp);
+            } else {
+              await _addDeviceToOneToOneGroup(
+                  convo.id, session.accountId, device.deviceId, kp);
+            }
+          } catch (e) {
+            debugPrint(
+                'reconcile: add ${device.deviceId} to ${convo.id} failed: $e');
+            _ownDeviceRetryAt[device.deviceId] =
+                now.add(_ownDeviceAddFailedWait);
+            continue;
+          }
+          _ownMembersSeen[convo.id]?.add(device.deviceId);
+          _ownDeviceMisses.remove(device.deviceId);
+          addedHere.add(device);
         }
-      } catch (e) {
-        debugPrint('reconcile: add ${device.deviceId} to ${convo.id} failed: $e');
-        _ownDeviceRetryAt[device.deviceId] = now.add(_ownDeviceAddFailedWait);
-        continue;
+        if (addedHere.isNotEmpty) {
+          added.add(PendingOwnDeviceAdd(conversation: convo, devices: addedHere));
+        }
+        _advanceOwnDeviceSync();
       }
-      _ownMembersSeen[convo.id]?.add(device.deviceId);
-      _ownDeviceMisses.remove(device.deviceId);
-      await _backfillAddedDevice(convo.id, session.accountId, device.deviceId);
-      // Also hand the device this chat's state (mute/pin/archive/timer/block/
-      // verified/background/read position). Best-effort.
-      try {
-        await _stateSync.sendFullState(convo.id);
-      } catch (e) {
-        debugPrint('reconcile: state sync for ${convo.id} failed: $e');
+      _ownDeviceSync.value = OwnDeviceSyncProgress(
+          done: pending.length, total: pending.length + added.length);
+      for (final a in added) {
+        for (final device in a.devices) {
+          await _backfillAddedDevice(
+              a.conversation.id, session.accountId, device.deviceId);
+        }
+        // Also hand the device this chat's state (mute/pin/archive/timer/block/
+        // verified/background/read position). Best-effort.
+        try {
+          await _stateSync.sendFullState(a.conversation.id);
+        } catch (e) {
+          debugPrint('reconcile: state sync for ${a.conversation.id} failed: $e');
+        }
+        _advanceOwnDeviceSync();
       }
+    } finally {
+      _ownDeviceSync.value = null;
     }
   }
 
@@ -4693,8 +5503,8 @@ class ConversationsNotifier extends ChangeNotifier
       }
       final epoch = await _crypto.currentEpoch(conversationId);
       if (convo.mlsEpoch != epoch) {
-        final updated = convo.copyWith(mlsEpoch: epoch);
-        _byId[conversationId] = updated;
+        _byId[conversationId] =
+            (_byId[conversationId] ?? convo).copyWith(mlsEpoch: epoch);
         await _db.updateConversationGroupFields(conversationId, mlsEpoch: epoch);
         notifyListeners();
       }
@@ -4741,15 +5551,19 @@ class ConversationsNotifier extends ChangeNotifier
             !m.uploading &&
             m.kind != MessageKind.system)
         .toList(growable: false);
-    if (eligible.isEmpty) return;
     final chunks = _chunkBackfill(eligible);
-    for (var i = 0; i < chunks.length; i++) {
-      final payload = HistoryBackfill(
-        conversationId: conversationId,
-        seq: i + 1,
-        total: chunks.length,
-        messages: chunks[i],
-      ).encode();
+    final payloads = [
+      // Topics first, so the replayed messages have somewhere to be.
+      ...await topics.snapshot(conversationId),
+      for (var i = 0; i < chunks.length; i++)
+        HistoryBackfill(
+          conversationId: conversationId,
+          seq: i + 1,
+          total: chunks.length,
+          messages: chunks[i],
+        ).encode(),
+    ];
+    for (final payload in payloads) {
       await _runLocked(conversationId, () async {
         final convo = _byId[conversationId];
         if (convo == null || convo.cryptoMode != CryptoMode.mls) return;
@@ -4811,6 +5625,7 @@ class ConversationsNotifier extends ChangeNotifier
         replyToPreview: m.replyToPreview,
         forwarded: m.forwarded,
         clientMsgId: m.clientMsgId,
+        placement: m.placement,
       );
 
   Future<Set<String>> _loadBackfilledHistory() async {
@@ -4930,10 +5745,30 @@ class ConversationsNotifier extends ChangeNotifier
     // drop threshold.
     final n = await _retryLog.recordFailure(envelopeId);
     if (n >= _maxUnopenableSealedRedeliveries) {
+      await _recoverDroppedSealed();
       await _retryLog.forget(envelopeId);
       try {
         await ack([envelopeId]);
       } catch (_) {/* best-effort; retried next reconnect */}
+    }
+  }
+
+  DateTime? _lastDroppedSealedRecovery;
+
+  /// A dropped sealed envelope names no chat or sender, and can't be opened
+  /// later either. Ask our other devices to replay the groups, where senders
+  /// could hold a wrong key for this device.
+  Future<void> _recoverDroppedSealed() async {
+    final last = _lastDroppedSealedRecovery;
+    if (last != null &&
+        DateTime.now().difference(last) < _lostMessages.resendAfter) {
+      return;
+    }
+    _lastDroppedSealedRecovery = DateTime.now();
+    for (final convo in _byId.values.toList()) {
+      if (convo.kind == ConversationKind.group) {
+        await _lostMessages.add(convo.id);
+      }
     }
   }
 
@@ -5134,7 +5969,8 @@ class ConversationsNotifier extends ChangeNotifier
       }
 
       // Welcome shipped — flip to MLS so the next send is a plain app message.
-      final migrated = live.copyWith(cryptoMode: CryptoMode.mls);
+      final migrated = (_byId[conversationId] ?? live)
+          .copyWith(cryptoMode: CryptoMode.mls);
       _byId[conversationId] = migrated;
       await _db.upsertConversation(migrated);
       await _db.deleteConversationCryptoState(conversationId);
@@ -5188,6 +6024,7 @@ class ConversationsNotifier extends ChangeNotifier
     List<T> recipients,
     SubmitMessagePayload Function(T) payloadFor, {
     required String label,
+    required String clientMsgId,
   }) async {
     final rng = Random();
     final settled = await Future.wait(
@@ -5216,8 +6053,62 @@ class ConversationsNotifier extends ChangeNotifier
     if (firstOk == null) {
       throw firstError ?? StateError('$label: no recipient reached');
     }
+    // The send counts as done, but every device whose copy failed would simply
+    // never see this message. Keep trying those copies in the background (see
+    // [FanoutLegRefresher]). A total failure is NOT retried here:
+    // it throws above, and the outbox's own resend handles it.
+    var i = 0;
+    for (final r in recipients) {
+      final err = settled[i++].err;
+      if (err != null && FanoutLegRetry.isRetryable(err)) {
+        // Written down before the send reads as done: the app may be closed
+        // long before the backoff gets this copy through.
+        final payload = payloadFor(r);
+        final held = await _fanoutLegRetry.hold(payload,
+            clientMsgId: clientMsgId, envelopeId: firstOk.envelopeId);
+        unawaited(_fanoutLegRetry.retry(payload, held: held));
+      }
+    }
     return firstOk;
   }
+
+  /// Re-submits one device's failed copy of a fan-out. See [FanoutLegRetry].
+  late final FanoutLegRetry _fanoutLegRetry = FanoutLegRetry(
+      submit: _submit,
+      delays: fanoutLegRetryDelays,
+      store: _pendingFanout,
+      refresh: (leg) async {
+        // A chat not yet read from disk would look deleted.
+        if (!_hydrated) await _ensureHydrated();
+        return _fanoutLegRefresher.refresh(leg);
+      });
+  late final FanoutLegRefresher _fanoutLegRefresher =
+      FanoutLegRefresher(host: this, crypto: _crypto);
+  late final PendingFanoutStore _pendingFanout =
+      PendingFanoutStore(storage: _secureStorage);
+
+  late final GroupLeaveAnnouncer _leaveAnnouncer =
+      GroupLeaveAnnouncer(crypto: _crypto, outbox: _fanoutLegRetry);
+  late final GroupLeafRemover _leafRemover =
+      GroupLeafRemover(crypto: _crypto, outbox: _fanoutLegRetry);
+  late final GroupDepartureService _departures = GroupDepartureService(
+      host: this,
+      crypto: _crypto,
+      session: _sessions.current,
+      store: GroupDepartureStore(storage: _secureStorage),
+      remover: _leafRemover,
+      appendSystemEvent: _appendSystemEventLocked,
+      isCatchingUp: () => _catchupRunning,
+      rankStep: () => groupDepartureRankStep);
+
+  /// How long each device waits for the one ahead of it to remove a member who
+  /// left; shortened by tests.
+  @visibleForTesting
+  Duration groupDepartureRankStep = const Duration(minutes: 10);
+
+  /// The backoff for [_fanoutLegRetry]; shortened by tests.
+  @visibleForTesting
+  List<Duration> fanoutLegRetryDelays = FanoutLegRetry.defaultDelays;
 
   Future<void> _submitOutbox({
     required String conversationId,
@@ -5236,7 +6127,15 @@ class ConversationsNotifier extends ChangeNotifier
     // dropped or, worse, delivered back to ourselves.
     if (convo.kind == ConversationKind.oneToOne) {
       final myAccountId = (await _sessions.current())?.accountId;
-      if (convo.peerAccountId.isEmpty || convo.peerAccountId == myAccountId) {
+      if (convo.peerAccountId.isNotEmpty && convo.peerAccountId == myAccountId) {
+        // A chat with yourself (reminders / notes): the message is already
+        // stored locally and there is no one to deliver it to, so this is not
+        // a failure — nothing to submit, and no "Couldn't send" error. It is
+        // finished here, or it would stay "Sending…" for good.
+        await _settleSelfChatSend(conversationId, outboxId);
+        return;
+      }
+      if (convo.peerAccountId.isEmpty) {
         throw StateError(
             'conversation $conversationId has no addressable peer');
       }
@@ -5306,6 +6205,30 @@ class ConversationsNotifier extends ChangeNotifier
     });
   }
 
+  /// Finishes an outgoing message in a chat with yourself, which is never
+  /// submitted: it keeps its own id (there is no server one) and stops waiting
+  /// for the server.
+  Future<void> _settleSelfChatSend(
+      String conversationId, String outboxId) async {
+    final live = _byId[conversationId];
+    final pending =
+        live?.messages.where((m) => m.outboxId == outboxId).firstOrNull;
+    if (live == null || pending == null) return;
+    final settled = pending.copyWith(
+      outboxId: '',
+      clientMsgId: pending.clientMsgId ?? outboxId,
+      clearPendingUploadKey: true,
+      expiresAt: _ownCopyExpiry(
+          pending, pending.serverTs, _effectiveDisappearingSeconds(live)),
+    );
+    _byId[conversationId] = live.copyWith(messages: [
+      for (final m in live.messages) m.outboxId == outboxId ? settled : m,
+    ]);
+    await _db.upsertMessages(conversationId, [settled]);
+    await _pendingUploadStaging.delete(outboxId);
+    notifyListeners();
+  }
+
   /// One encrypt → submit → ack-merge attempt for an outbox message, extracted
   /// from [_submitOutbox] so it can be retried after [_reestablishPeerSession]
   /// rebuilds a peer whose device set changed under us. Runs INSIDE the
@@ -5325,8 +6248,9 @@ class ConversationsNotifier extends ChangeNotifier
 
     // View once sits just inside the privacy header (see ViewOnceHeader).
     final outgoing = liveConvoAtSend.messages
-        .where((m) => m.outboxId == outboxId)
-        .firstOrNull;
+            .where((m) => m.outboxId == outboxId)
+            .firstOrNull ??
+        await _db.getMessage(outboxId);
     if (outgoing?.viewOnce == true) {
       wireBody = ViewOnceHeader.prefix + wireBody;
     }
@@ -5362,6 +6286,10 @@ class ConversationsNotifier extends ChangeNotifier
     // reusing this SAME outboxId — so both copies carry the same `_cid` and the
     // receiver dedups them (renders once). Rides inside the E2EE body, invisible
     // to the server (sealed-sender safe). See [ClientMsgIdHeader].
+    final topicId = outgoing?.topicId;
+    if (topicId != null) {
+      wireBody = ExtensionHeader.encodeTopic(topicId) + wireBody;
+    }
     if (outboxId.isNotEmpty) {
       wireBody = ClientMsgIdHeader(outboxId).encodePrefix() + wireBody;
     }
@@ -5472,6 +6400,7 @@ class ConversationsNotifier extends ChangeNotifier
               recipientAccountId: m.accountId, selfAccountId: selfAccountId),
         ),
         label: 'group send',
+        clientMsgId: outgoing?.clientMsgId ?? outboxId,
       );
     } else if (migResult.envelopeType == wire.EnvelopeType.mlsApplication) {
       // MLS 1:1 — fan the single ciphertext out to every device of the peer
@@ -5495,6 +6424,7 @@ class ConversationsNotifier extends ChangeNotifier
               selfAccountId: selfAccountId),
         ),
         label: 'mls 1:1 send',
+        clientMsgId: outgoing?.clientMsgId ?? outboxId,
       );
     } else {
       // Single-device ratchet 1:1 (text_legacy) — submit to the peer.
@@ -5518,7 +6448,8 @@ class ConversationsNotifier extends ChangeNotifier
     // 4. On successful migration: persist the crypto_mode flip.
     if (migResult.newMode == CryptoMode.mls &&
         liveConvoAtSend.cryptoMode == CryptoMode.ratchet) {
-      final migratedConvo = liveConvoAtSend.copyWith(cryptoMode: CryptoMode.mls);
+      final migratedConvo = (_byId[conversationId] ?? liveConvoAtSend)
+          .copyWith(cryptoMode: CryptoMode.mls);
       _byId[conversationId] = migratedConvo;
       await _db.upsertConversation(migratedConvo);
       await _db.deleteConversationCryptoState(conversationId);
@@ -5529,13 +6460,12 @@ class ConversationsNotifier extends ChangeNotifier
 
     // Find the current outbox message (which may have been updated with
     // descriptor fields by the upload worker between insert and submit).
-    final liveBeforeAck = _byId[conversationId];
-    if (liveBeforeAck == null) return;
-    final pending = liveBeforeAck.messages.firstWhere(
-      (m) => m.outboxId == outboxId,
-      orElse: () => throw StateError(
-          'outbox $outboxId vanished before ack'),
-    );
+    final pending = await _outboxRow(conversationId, outboxId);
+    if (pending == null) {
+      // Deleted while it was being sent: nothing to show, but drop its staging.
+      await _pendingUploadStaging.delete(outboxId);
+      return;
+    }
 
     // Build the acked message and merge it into the *current* state of
     // `_byId[conversationId]` — between the optimistic append and now,
@@ -5620,7 +6550,7 @@ class ConversationsNotifier extends ChangeNotifier
     try {
       await _crypto.wipeGroup(convo.id);
     } catch (_) {/* nothing to wipe — that's the point */}
-    final reset = convo.copyWith(
+    final reset = (_byId[convo.id] ?? convo).copyWith(
       cryptoMode: CryptoMode.ratchet,
       needsReestablishment: false,
     );
@@ -5667,7 +6597,7 @@ class ConversationsNotifier extends ChangeNotifier
       peerX25519PubKey: account.x25519PubKey.isNotEmpty
           ? account.x25519PubKey
           : convo.peerX25519PubKey,
-      messages: convo.messages,
+      messages: _byId[convo.id]?.messages ?? convo.messages,
       unreadCount: convo.unreadCount,
       verified: convo.verified,
       hasMoreOlderMessages: convo.hasMoreOlderMessages,
@@ -5698,23 +6628,29 @@ class ConversationsNotifier extends ChangeNotifier
     return refreshed;
   }
 
+  /// The unsent row [outboxId]: the one in the thread, else the stored one, so a
+  /// row lost from memory is not lost for good. Null once it has been deleted.
+  Future<ChatMessage?> _outboxRow(
+          String conversationId, String outboxId) async =>
+      _byId[conversationId]
+          ?.messages
+          .where((m) => m.outboxId == outboxId)
+          .firstOrNull ??
+      await _db.getMessage(outboxId);
+
   /// Flips the outbox entry to `failed=true, uploading=false`. Used by both
   /// the `_submitOutbox` error path and the upload worker's catch block.
   /// No-op if the outbox row has already disappeared.
   Future<void> _markOutboxFailed(String conversationId, String outboxId) async {
+    final row = await _outboxRow(conversationId, outboxId);
     final live = _byId[conversationId];
-    if (live == null) return;
-    final replaced = <ChatMessage>[
+    if (row == null || live == null) return;
+    final failed = row.copyWith(failed: true, uploading: false);
+    _byId[conversationId] = live.copyWith(messages: [
       for (final m in live.messages)
-        m.outboxId == outboxId
-            ? m.copyWith(failed: true, uploading: false)
-            : m,
-    ];
-    _byId[conversationId] = live.copyWith(messages: replaced);
-    final failed = replaced.firstWhere(
-      (m) => m.outboxId == outboxId,
-      orElse: () => throw StateError('outbox $outboxId not in convo $conversationId'),
-    );
+        if (m.outboxId != outboxId) m,
+      failed,
+    ]);
     await _db.upsertMessages(conversationId, [failed]);
     notifyListeners();
   }
@@ -5738,7 +6674,7 @@ class ConversationsNotifier extends ChangeNotifier
       bodyForUI: bodyForUI,
       kind: kind,
       uploading: false,
-      replyToEnvelopeId: replyRef?.envelopeId,
+      replyToEnvelopeId: replyRef?.storedId,
       replyToSender: replyRef?.sender,
       replyToPreview: replyRef?.preview,
       forwarded: forwarded,
@@ -5760,6 +6696,14 @@ class ConversationsNotifier extends ChangeNotifier
     );
   }
 
+
+  /// Keeps history wipes clear of the receive path. See [InboundWipeBarrier].
+  final InboundWipeBarrier _wipes = InboundWipeBarrier();
+
+  Future<T> _runReceiveLocked<T>(
+          String conversationId, Future<T> Function() body) =>
+      _runLocked(
+          conversationId, () => _wipes.receive(conversationId, body));
 
   /// Per-conversation FIFO lock. The first caller for a given conversation
   /// gets a fresh slot; subsequent callers chain off the prior slot's
@@ -5868,7 +6812,36 @@ class ConversationsNotifier extends ChangeNotifier
     }
   }
 
-  Future<void> _ensureHydrated() async {
+  /// Single-flight in-progress hydrate, so [preloadFromDisk] (kicked off at
+  /// boot, parallel to MLS init) and [connect] never open the DB twice.
+  Future<void>? _hydrating;
+
+  /// Starts loading the local conversation list from disk WITHOUT waiting for
+  /// the network or MLS, and notifies as soon as it lands so the chat list can
+  /// paint from local data. Called at boot in parallel with MLS init; the later
+  /// [connect] joins the same in-flight hydrate. Authorises the HTTP client
+  /// first, exactly as [connect] does before its own hydrate (the hydrate can
+  /// resume staged uploads, which need the bearer). Best-effort: any failure
+  /// is left for [connect] to surface through its watched 'database' phase.
+  Future<void> preloadFromDisk() async {
+    try {
+      final session = await _sessions.current();
+      if (session == null) return;
+      _api.setBearerToken(session.jwt);
+      await _historyExpectation.load();
+      await _ensureHydrated();
+      notifyListeners();
+    } catch (_) {/* connect() retries and reports */}
+  }
+
+  Future<void> _ensureHydrated() {
+    if (_hydrated) return Future<void>.value();
+    final inFlight = _hydrating;
+    if (inFlight != null) return inFlight;
+    return _hydrating = _hydrateFromDisk().whenComplete(() => _hydrating = null);
+  }
+
+  Future<void> _hydrateFromDisk() async {
     if (_hydrated) return;
     if (!_db.isOpen) {
       final master = await _ensureMasterKey();
@@ -5913,6 +6886,8 @@ class ConversationsNotifier extends ChangeNotifier
         ..addAll(await _db.loadDeletedGroupIds());
     } catch (_) {/* best-effort: an older store has no tombstone table */}
     await _recoverStalledUploads();
+    await _contacts.load();
+    _contacts.observe(_byId.values);
     // Keep the background-isolate mute + block lists + caller-name map in sync
     // with what we just loaded.
     await _settings.persistMutedSet();
@@ -6013,6 +6988,7 @@ class ConversationsNotifier extends ChangeNotifier
           filename: m.mediaFilename,
           waveform: m.voiceWaveform,
           durationMs: m.mediaDurationMs,
+          replyRef: _replyRefOf(m),
         ));
       }
       if (dbUpdates.isNotEmpty) {
@@ -6067,8 +7043,11 @@ class ConversationsNotifier extends ChangeNotifier
         beforeServerTsMs: cursorMs,
       );
       final hasMore = older.length == messagesPageSize;
-      final updated = live.copyWith(
-        messages: [...older, ...live.messages],
+      // Re-read: a send can add its row while the page loads.
+      final current = _byId[conversationId];
+      if (current == null) return;
+      final updated = current.copyWith(
+        messages: [...older, ...current.messages],
         hasMoreOlderMessages: hasMore,
       );
       _byId[conversationId] = updated;
@@ -6127,14 +7106,19 @@ class ConversationsNotifier extends ChangeNotifier
 
   @override
   void dispose() {
+    _isDisposed = true;
     _wsSub?.cancel();
     _disappearingSweepTimer?.cancel();
     _catchupRetryTimer?.cancel();
     _ownDeviceRetryTimer?.cancel();
     _ownDeviceRankTimer?.cancel();
+    _ownDeviceSync.dispose();
+    _ackBatcher.dispose();
+    _deliveredReceipts.dispose();
     _resendSweepTimer?.cancel();
     _resender.dispose();
     _groupRecovery.dispose();
+    _departures.dispose();
     _mlsReceiver.dispose();
     for (final timer in _forcedRebuildRetries.values) {
       timer.cancel();
@@ -6142,6 +7126,7 @@ class ConversationsNotifier extends ChangeNotifier
     _forcedRebuildRetries.clear();
     _typingService.clear();
     _stateSync.dispose();
+    _stickerSyncService?.dispose();
     _supervisorSub?.cancel();
     _supervisor.removeListener(_onSupervisorStateChanged);
     // Fire-and-forget — dispose() is sync. The supervisor's stop() and the

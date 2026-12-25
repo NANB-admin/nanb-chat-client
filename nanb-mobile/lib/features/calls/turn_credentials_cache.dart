@@ -34,7 +34,9 @@ class TurnCredentialsCache {
 
   /// Versioned so a future change to the stored shape can't be misread as valid
   /// — an unknown/!parseable entry is simply a miss (see [_read]).
-  static const String storageKey = 'turn.credentials.v1';
+  /// v2: the server now picks the relay by the viewer's region, so entries cached
+  /// under v1 (always the California relay) must not be reused.
+  static const String storageKey = 'turn.credentials.v2';
 
   /// Only reuse a credential with at least this long to live. See the class doc:
   /// this bounds the longest call a cached credential must survive, not setup.

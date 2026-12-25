@@ -148,4 +148,25 @@ void main() {
           isEmpty);
     });
   });
+
+  group('ReactionService across devices', () {
+    test('applies a reaction to a message held under another envelope id',
+        () async {
+      final host =
+          _hostWith(_msg().copyWith(clientMsgId: 'cid-1'));
+
+      await ReactionService(host).applyInbound(
+        conversationId: _convoId,
+        control: const MessageControl.reaction(
+          targetEnvelopeId: 'their-copy',
+          targetCid: 'cid-1',
+          emoji: _emoji,
+        ),
+        senderDeviceId: 'dev-bob',
+        myDeviceId: 'dev-me',
+      );
+
+      expect(host.convo!.messages.single.reactions, {'acc-bob': _emoji});
+    });
+  });
 }

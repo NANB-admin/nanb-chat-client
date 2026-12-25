@@ -6,7 +6,19 @@ enum CallMediaKind { audio, video }
 
 /// Why a call ended — carried on `decline`/`hangup` signals and surfaced in the
 /// local call log. `busy` is a decline because the callee is already in a call.
-enum CallEndReason { hangup, declined, busy, missed, failed, cancelled }
+///
+/// `answeredElsewhere`: another of this account's devices picked the call up, so
+/// this device stopped ringing. Local-only (never sent) and never logged as a
+/// missed call.
+enum CallEndReason {
+  hangup,
+  declined,
+  busy,
+  missed,
+  failed,
+  cancelled,
+  answeredElsewhere,
+}
 
 /// The signaling messages exchanged to set up and tear down a 1:1 call. They
 /// ride the **same E2EE pipeline as chat** — encoded as a compact JSON control
@@ -28,20 +40,30 @@ class CallSignal {
     this.candidates,
     this.seq,
     this.reason,
+    this.group = false,
+    this.sentAtMs,
   });
 
   /// The caller invites the callee to a call (the "ring"). Carries the media
   /// kind and the caller's device id.
+  ///
+  /// [group] marks a GROUP call invite (mesh voice call in a group chat). A
+  /// client that predates group calls reads it as a 1:1 invite for a
+  /// conversation that is not a callable 1:1 and drops it silently.
   factory CallSignal.invite({
     required String callId,
     required CallMediaKind mediaKind,
     required String fromDeviceId,
+    bool group = false,
+    int? sentAtMs,
   }) =>
       CallSignal._(
         type: CallSignalType.invite,
         callId: callId,
         mediaKind: mediaKind,
         fromDeviceId: fromDeviceId,
+        group: group,
+        sentAtMs: sentAtMs,
       );
 
   /// The callee's device acknowledges the ring (UI: "ringing…"). Does not imply
@@ -187,6 +209,15 @@ class CallSignal {
   /// Set on `decline` / `hangup`.
   final CallEndReason? reason;
 
+  /// True on a group-call `invite` (see [CallSignal.invite]).
+  final bool group;
+
+  /// Caller's wall-clock send time (epoch ms) on an `invite`; lets the callee
+  /// treat an invite that sat in a queue for a long time as a missed call
+  /// instead of ringing for a caller who has long since given up. Absent from
+  /// older builds (never stale-checked then); older receivers ignore the key.
+  final int? sentAtMs;
+
   String encode() {
     final m = <String, dynamic>{'_call': type.name, 'cid': callId};
     if (mediaKind != null) m['mk'] = mediaKind!.name;
@@ -196,6 +227,8 @@ class CallSignal {
     if (candidates != null) m['cs'] = candidates;
     if (seq != null) m['sq'] = seq;
     if (reason != null) m['r'] = reason!.name;
+    if (group) m['grp'] = 1;
+    if (sentAtMs != null) m['ts'] = sentAtMs;
     return jsonEncode(m);
   }
 
@@ -228,6 +261,8 @@ class CallSignal {
           callId: cid,
           mediaKind: _mediaKind(raw['mk']) ?? CallMediaKind.audio,
           fromDeviceId: dev,
+          group: raw['grp'] == 1,
+          sentAtMs: raw['ts'] is int ? raw['ts'] as int : null,
         );
       case CallSignalType.ringing:
         return CallSignal.ringing(cid);

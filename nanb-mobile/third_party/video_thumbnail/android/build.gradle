@@ -1,0 +1,19 @@
+group 'xyz.justsoft.video_thumbnail'
+version '1.0-SNAPSHOT'
+
+// NANb: upstream declared its own buildscript + repositories using jcenter(),
+// which Gradle 9 removed. The host app already provides AGP and repositories.
+apply plugin: 'com.android.library'
+
+android {
+    compileSdkVersion 33
+    namespace 'xyz.justsoft.video_thumbnail'
+
+    defaultConfig {
+        minSdkVersion 16
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+    lintOptions {
+        disable 'InvalidPackage'
+    }
+}

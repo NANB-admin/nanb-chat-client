@@ -5,7 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../../core/platform/secure_screen.dart';
 import '../app_lock/set_passcode_screen.dart';
 import '../app_lock/verify_passcode_screen.dart';
@@ -280,6 +280,23 @@ class PrivacyScreen extends ConsumerWidget {
               ),
             ],
           ),
+          const SettingsSectionHeader(label: 'Typing indicators'),
+          SettingsCard(
+            children: [
+              _SwitchRow(
+                t: t,
+                label: 'Send typing indicators',
+                sub: notifier.value.sendTypingIndicators
+                    ? 'On — contacts see “typing…” while you type. The server '
+                        'can see who is typing to whom (it isn’t encrypted).'
+                    : 'Off — nothing is sent while you type, so the server '
+                        'learns nothing from it.',
+                value: notifier.value.sendTypingIndicators,
+                onChanged: (enable) => notifier.setSendTypingIndicators(enable),
+                last: true,
+              ),
+            ],
+          ),
           const SettingsSectionHeader(label: 'Link previews'),
           SettingsCard(
             children: [
@@ -429,7 +446,7 @@ class _SwitchRow extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   sub,
-                  style: monoStyle(
+                  style: interStyle(
                     fontSize: 10,
                     color: t.textMuted,
                     letterSpacing: 0.3,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,8 @@ import 'package:go_router/go_router.dart';
 
 import '../core/network/app_lifecycle_observer.dart';
 import '../core/network/connectivity_reconnector.dart';
+import '../core/network/startup_timeline.dart';
+import '../core/network/ws_liveness_monitor.dart';
 import '../core/platform/incoming_share_channel.dart';
 import '../core/platform/secure_screen.dart';
 import '../core/push/call_launch_payload.dart';
@@ -19,6 +22,7 @@ import '../features/settings/models/app_theme_mode.dart';
 import 'providers.dart';
 import 'router.dart';
 import 'theme.dart';
+import 'web_unread_title.dart';
 import 'web_update_banner.dart';
 
 class NanbApp extends ConsumerStatefulWidget {
@@ -37,6 +41,7 @@ class _NanbAppState extends ConsumerState<NanbApp> {
   GoRouter? _router;
   AppLifecycleObserver? _lifecycle;
   ConnectivityReconnector? _connectivity;
+  WsLivenessMonitor? _liveness;
   NotificationTapRouter? _tapRouter;
   StreamSubscription<void>? _screenshotSub;
   // App-level messenger so a screenshot warning can surface over any route
@@ -71,6 +76,8 @@ class _NanbAppState extends ConsumerState<NanbApp> {
     _lifecycle = AppLifecycleObserver(
       () => ref.read(wsReconnectSupervisorProvider),
       onResumed: (stale) {
+        // A stale resume is already verified by the observer itself.
+        if (!stale) _liveness?.onVisible();
         // End any expected-excursion suppression (camera / picker / share
         // sheet): a quick hop returns unlocked; an over-long absence re-locks.
         // Runs before the gate's resume handling so its lock state is settled.
@@ -139,6 +146,13 @@ class _NanbAppState extends ConsumerState<NanbApp> {
       },
     );
     WidgetsBinding.instance.addObserver(_lifecycle!);
+    if (kIsWeb) {
+      _liveness = WsLivenessMonitor(
+          verify: () => ref
+              .read(wsReconnectSupervisorProvider)
+              .verifyConnectionOrReconnect())
+        ..start();
+    }
     // Reconnect the socket on a network change (regained connectivity, or a
     // WiFi<->cellular handoff that strands the old socket). forceReconnect is a
     // no-op until the supervisor is started, so this is safe before sign-in.
@@ -299,7 +313,9 @@ class _NanbAppState extends ConsumerState<NanbApp> {
   /// un-initted MLS store, then resume the user straight to the chat list.
   Future<void> _maybeInitMls() async {
     final sessions = ref.read(sessionRepositoryProvider);
+    StartupTimeline.mark('app boot: first frame requested session');
     final session = await sessions.current();
+    StartupTimeline.mark('app boot: session loaded');
     if (session == null) {
       // No session — either a fresh install (already on /welcome) or a stale
       // session-exists flag from an interrupted wipe that started us on the
@@ -323,6 +339,10 @@ class _NanbAppState extends ConsumerState<NanbApp> {
     // Back-fill the fast-resume flag for sessions persisted before it existed,
     // so the next cold start opens on the splash instead of welcome.
     unawaited(sessions.markExists());
+    // Load the local chat list from disk IN PARALLEL with the MLS init below —
+    // they're independent, and the list can paint from local data before the
+    // CoreCrypto store is even open. connect() later joins this same hydrate.
+    unawaited(conversations.preloadFromDisk());
     final crypto = ref.read(cryptoBridgeProvider);
     // Open the CoreCrypto store BEFORE navigating to the chat list, so the
     // first chat-screen entry doesn't trip over an un-initted MLS store.
@@ -330,7 +350,9 @@ class _NanbAppState extends ConsumerState<NanbApp> {
     // messaging works without it.
     try {
       await crypto.mlsInit();
+      StartupTimeline.mark('app boot: mlsInit done');
       await crypto.mlsEnsureClient(session.deviceId);
+      StartupTimeline.mark('app boot: mls client ready');
     } catch (e) {
       // ignore: avoid_print
       print('boot MLS init failed: $e — continuing without MLS');
@@ -340,6 +362,7 @@ class _NanbAppState extends ConsumerState<NanbApp> {
     // WebSocket back online. (Without this jump a returning user would sit on
     // the welcome screen / resuming splash forever.)
     _bootRouted = true;
+    StartupTimeline.mark('app boot: routing to chat list');
     if (mounted) _router?.go(Routes.chatList);
     // Cold start FROM a share (the user tapped "Chat" in another app's share
     // sheet with our process dead). Deferred by a frame, NOT just sequenced
@@ -359,6 +382,7 @@ class _NanbAppState extends ConsumerState<NanbApp> {
       WidgetsBinding.instance.removeObserver(_lifecycle!);
     }
     unawaited(_connectivity?.dispose() ?? Future.value());
+    _liveness?.dispose();
     unawaited(_tapRouter?.dispose() ?? Future.value());
     unawaited(_screenshotSub?.cancel() ?? Future.value());
     super.dispose();
@@ -390,14 +414,20 @@ class _NanbAppState extends ConsumerState<NanbApp> {
         // App-wide call UI sits below the lock gate (a locked device stays
         // locked) but above all routed content, so an incoming/active call
         // appears over whatever the user is doing.
-        child: AppLockGate(
-          child: WebUpdateBanner(
-            child: CallOverlay(child: child ?? const SizedBox.shrink()),
+        child: _withWebUnreadTitle(
+          AppLockGate(
+            child: WebUpdateBanner(
+              child: CallOverlay(child: child ?? const SizedBox.shrink()),
+            ),
           ),
         ),
       ),
     );
   }
+
+  /// Web only: shows the unread count in the browser tab's title.
+  Widget _withWebUnreadTitle(Widget child) =>
+      kIsWeb ? WebUnreadTitle(child: child) : child;
 
   ThemeMode _resolveMode(AppThemeMode mode) {
     switch (mode) {

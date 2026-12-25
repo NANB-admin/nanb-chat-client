@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import '../../../app/inter_style.dart';
 
 /// Shared scaffold for settings sub-screens. Top bar with mono uppercase
 /// title + back button, matching the design's `SettingsHubScreen` chrome.
@@ -57,7 +57,7 @@ class _TopBar extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             title.toUpperCase(),
-            style: monoStyle(
+            style: interStyle(
               fontSize: 11,
               color: t.textMuted,
               letterSpacing: 2,
@@ -81,7 +81,7 @@ class SettingsSectionHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 20, 14, 8),
       child: Text(
         label.toUpperCase(),
-        style: monoStyle(
+        style: interStyle(
           fontSize: 10,
           color: t.textFaint,
           letterSpacing: 1,

@@ -3,6 +3,9 @@ import '../../features/chat/models/conversation.dart';
 import '../../features/chat/models/conversation_kind.dart';
 import '../../features/chat/models/crypto_mode.dart';
 import '../../features/chat/models/group_member.dart';
+import '../../features/chat/models/pending_placement.dart';
+import '../../features/chat/models/topic.dart';
+import '../../features/chat/models/topic_filter.dart';
 import '../../features/chat/models/message_kind.dart';
 import '../crypto/conversation_crypto_state.dart';
 
@@ -71,7 +74,20 @@ abstract class AppDatabase {
     String conversationId, {
     required int limit,
     int? beforeServerTsMs,
+    TopicFilter? topic,
   });
+
+  /// The topics of [conversationId], including deleted ones' tombstones.
+  Future<List<Topic>> loadTopics(String conversationId);
+
+  Future<void> upsertTopic(Topic topic);
+
+  /// Holds a move for a message that has not arrived yet.
+  Future<void> savePendingPlacement(PendingPlacement pending);
+
+  /// Returns and forgets the move held for a message, if any.
+  Future<PendingPlacement?> takePendingPlacement(
+      String conversationId, String clientMsgId);
 
   /// Search a single conversation's **text** messages whose body contains
   /// [query] (case-insensitive substring). Returns matches newest first
@@ -111,6 +127,10 @@ abstract class AppDatabase {
   /// Used to mutate a message that isn't in the loaded in-memory window (e.g.
   /// applying a reaction to an older message).
   Future<ChatMessage?> getMessage(String envelopeId);
+
+  /// Every stored message in [conversationId] with this client message id.
+  Future<List<ChatMessage>> messagesByClientId(
+      String conversationId, String clientMsgId);
 
   /// Whether a message from [senderDeviceId] carrying [clientMsgId] already
   /// exists in [conversationId]. Backs resend deduplication: a lost-ack
@@ -233,6 +253,8 @@ class AppDatabaseInMemory implements AppDatabase {
   bool _open = false;
   final Map<String, _ConvoRow> _convos = {};
   final Map<String, List<ChatMessage>> _messages = {};
+  final Map<String, Map<String, Topic>> _topics = {};
+  final Map<String, Map<String, PendingPlacement>> _pendingPlacements = {};
   final Map<String, ConversationCryptoState> _cryptoStates = {};
   final Map<String, List<GroupMember>> _members = {};
   final Map<String, ConversationKind> _kinds = {};
@@ -306,10 +328,13 @@ class AppDatabaseInMemory implements AppDatabase {
     String conversationId, {
     required int limit,
     int? beforeServerTsMs,
+    TopicFilter? topic,
   }) async {
     final list = _messages[conversationId];
     if (list == null || list.isEmpty || limit <= 0) return const [];
-    final sorted = List<ChatMessage>.from(list)
+    final sorted = list
+        .where((m) => topic == null || m.topicId == topic.topicId)
+        .toList()
       ..sort((a, b) => a.serverTs.compareTo(b.serverTs));
     final filtered = beforeServerTsMs == null
         ? sorted
@@ -380,6 +405,8 @@ class AppDatabaseInMemory implements AppDatabase {
   Future<void> deleteConversation(String conversationId) async {
     _convos.remove(conversationId);
     _messages.remove(conversationId);
+    _topics.remove(conversationId);
+    _pendingPlacements.remove(conversationId);
     _members.remove(conversationId);
     _kinds.remove(conversationId);
     _groupFields.remove(conversationId);
@@ -391,6 +418,25 @@ class AppDatabaseInMemory implements AppDatabase {
   }
 
   @override
+  Future<List<Topic>> loadTopics(String conversationId) async => !_open
+      ? const []
+      : _topics[conversationId]?.values.toList() ?? const [];
+
+  @override
+  Future<void> upsertTopic(Topic topic) async =>
+      (_topics[topic.conversationId] ??= {})[topic.id] = topic;
+
+  @override
+  Future<void> savePendingPlacement(PendingPlacement pending) async =>
+      (_pendingPlacements[pending.conversationId] ??= {})[pending.clientMsgId] =
+          pending;
+
+  @override
+  Future<PendingPlacement?> takePendingPlacement(
+          String conversationId, String clientMsgId) async =>
+      _pendingPlacements[conversationId]?.remove(clientMsgId);
+
+  @override
   Future<ChatMessage?> getMessage(String envelopeId) async {
     for (final list in _messages.values) {
       for (final m in list) {
@@ -399,6 +445,15 @@ class AppDatabaseInMemory implements AppDatabase {
     }
     return null;
   }
+
+  @override
+  Future<List<ChatMessage>> messagesByClientId(
+    String conversationId,
+    String clientMsgId,
+  ) async => [
+        for (final m in _messages[conversationId] ?? const <ChatMessage>[])
+          if (m.clientMsgId == clientMsgId) m,
+      ];
 
   @override
   Future<bool> hasMessageWithClientId(
@@ -442,6 +497,8 @@ class AppDatabaseInMemory implements AppDatabase {
 
   @override
   Future<void> clearAll() async {
+    _topics.clear();
+    _pendingPlacements.clear();
     _convos.clear();
     _messages.clear();
     _cryptoStates.clear();
@@ -453,6 +510,8 @@ class AppDatabaseInMemory implements AppDatabase {
 
   @override
   Future<void> deleteFile() async {
+    _topics.clear();
+    _pendingPlacements.clear();
     _convos.clear();
     _messages.clear();
     _cryptoStates.clear();

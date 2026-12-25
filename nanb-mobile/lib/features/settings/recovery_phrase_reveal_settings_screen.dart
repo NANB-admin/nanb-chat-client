@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/platform/ephemeral_clipboard.dart';
@@ -200,7 +201,7 @@ class _RevealBody extends StatelessWidget {
           child: Text(
             'Never type this into another app, share it over chat, or take a '
             'screenshot. Anyone who reads it owns your account.',
-            style: monoStyle(fontSize: 11, color: t.danger).copyWith(height: 1.5),
+            style: interStyle(fontSize: 11, color: t.danger).copyWith(height: 1.5),
           ),
         ),
       ],

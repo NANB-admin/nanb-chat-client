@@ -17,19 +17,30 @@ import 'widgets/nanb_button.dart';
 ///      enrolled;
 ///   3. else the **recovery phrase**.
 ///
+/// With [ResumeAuthScreen.phraseOnly] it always asks for the recovery phrase —
+/// the welcome screen's "Sign in with recovery phrase", so a user who signs
+/// back in by phrase resumes the kept session instead of wiping it.
+///
 /// Pops `true` once the user authenticates, `false`/null if they back out.
 ///
 /// Shown via a raw [Navigator] push (a fullscreen modal), NOT a go_router
 /// route: the welcome screen reaches here while the manual-sign-out gate is
 /// still up, and go_router's redirect would bounce any named route back to
 /// /welcome. A plain Navigator page sidesteps that.
-enum _Factor { passcode, deviceAuth, recoveryPhrase, none }
+enum _Factor { passcode, deviceAuth, recoveryPhrase, phraseUnavailable, none }
 
 class ResumeAuthScreen extends ConsumerStatefulWidget {
-  const ResumeAuthScreen({super.key, required this.handle});
+  const ResumeAuthScreen({
+    super.key,
+    required this.handle,
+    this.phraseOnly = false,
+  });
 
   /// The @handle being resumed, shown in the prompt for context.
   final String handle;
+
+  /// Ask for the recovery phrase even when a passcode or device lock exists.
+  final bool phraseOnly;
 
   @override
   ConsumerState<ResumeAuthScreen> createState() => _ResumeAuthScreenState();
@@ -59,6 +70,12 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
   }
 
   Future<_Factor> _determineFactor() async {
+    final matcher = ref.read(keptSessionMatcherProvider);
+    if (widget.phraseOnly) {
+      return await matcher.hasStoredPhrase()
+          ? _Factor.recoveryPhrase
+          : _Factor.phraseUnavailable;
+    }
     final prefs = ref.read(appPreferencesProvider).value;
     if (prefs.passcodeEnabled &&
         await ref.read(passcodeServiceProvider).isSet()) {
@@ -68,10 +85,7 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
         await ref.read(appLockServiceProvider).canAuthenticate()) {
       return _Factor.deviceAuth;
     }
-    final phrase = await ref.read(recoveryPhraseStorageProvider).read();
-    if (phrase != null && phrase.trim().isNotEmpty) {
-      return _Factor.recoveryPhrase;
-    }
+    if (await matcher.hasStoredPhrase()) return _Factor.recoveryPhrase;
     // Nothing to verify against (no passcode, no device lock, no stored
     // phrase — e.g. an older account). Fail OPEN rather than locking the user
     // out of their own kept session.
@@ -126,10 +140,10 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
       _checkingPhrase = true;
       _phraseError = null;
     });
-    final stored = await ref.read(recoveryPhraseStorageProvider).read();
+    final match = await ref
+        .read(keptSessionMatcherProvider)
+        .phraseMatches(_phraseController.text);
     if (!mounted) return;
-    final match = stored != null &&
-        _normalizePhrase(stored) == _normalizePhrase(_phraseController.text);
     if (match) {
       _pass();
     } else {
@@ -139,9 +153,6 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
       });
     }
   }
-
-  static String _normalizePhrase(String s) =>
-      s.trim().toLowerCase().split(RegExp(r'\s+')).join(' ');
 
   @override
   Widget build(BuildContext context) {
@@ -170,6 +181,8 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
                 return _buildDeviceAuth(t);
               case _Factor.recoveryPhrase:
                 return _buildRecoveryPhrase(t);
+              case _Factor.phraseUnavailable:
+                return _buildPhraseUnavailable(t);
               case _Factor.none:
                 // No factor available — let the resume through.
                 WidgetsBinding.instance.addPostFrameCallback((_) => _pass());
@@ -261,8 +274,11 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            'This device has no passcode or screen lock set, so confirm your '
-            'recovery phrase to sign in as ${widget.handle}.',
+            widget.phraseOnly
+                ? 'Enter the recovery phrase for ${widget.handle}. Your chats, '
+                    'keys and stickers on this device stay as they are.'
+                : 'This device has no passcode or screen lock set, so confirm '
+                    'your recovery phrase to sign in as ${widget.handle}.',
             style: TextStyle(fontSize: 13, color: t.textMuted, height: 1.5),
           ),
           const SizedBox(height: 20),
@@ -296,6 +312,45 @@ class _ResumeAuthScreenState extends ConsumerState<ResumeAuthScreen> {
             fullWidth: true,
             onPressed: _checkingPhrase ? null : _verifyPhrase,
           ),
+        ],
+      ),
+    );
+  }
+
+  /// Phrase-only sign-in on an account with no phrase saved on this device
+  /// (older accounts): there is nothing to check the phrase against locally,
+  /// so point the user back at Continue rather than guessing.
+  Widget _buildPhraseUnavailable(DesignTokens t) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Spacer(),
+          Icon(Icons.info_outline, size: 44, color: t.text),
+          const SizedBox(height: 20),
+          Text(
+            'No recovery phrase on this device',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 22, fontWeight: FontWeight.w500, color: t.text),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'This device has no saved recovery phrase to check against. Go '
+            'back and tap "Continue as ${widget.handle}" to sign in. Your '
+            'chats are still here.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, color: t.textMuted, height: 1.5),
+          ),
+          const Spacer(),
+          NanbButton(
+            label: 'Go back',
+            kind: NanbButtonKind.primary,
+            fullWidth: true,
+            onPressed: () => Navigator.of(context).pop(false),
+          ),
+          const SizedBox(height: 12),
         ],
       ),
     );

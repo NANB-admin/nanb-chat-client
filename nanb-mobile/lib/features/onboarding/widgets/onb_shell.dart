@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import '../../../app/inter_style.dart';
 import '../../../app/web_content_frame.dart';
 
 /// Translated from the design's `OnbShell`. A header bar with the Chat wordmark
@@ -50,7 +50,7 @@ class OnbShell extends StatelessWidget {
                   children: [
                     Text(
                       brand,
-                      style: monoStyle(
+                      style: interStyle(
                         fontSize: 11,
                         color: t.textMuted,
                         letterSpacing: 2,
@@ -60,7 +60,7 @@ class OnbShell extends StatelessWidget {
                     if (subLabel != null)
                       Text(
                         subLabel!,
-                        style: monoStyle(
+                        style: interStyle(
                           fontSize: 10,
                           color: t.textFaint,
                           letterSpacing: 0.3,

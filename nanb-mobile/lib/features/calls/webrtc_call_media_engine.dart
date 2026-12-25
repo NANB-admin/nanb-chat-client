@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../../core/network/connection_log.dart';
 import 'call_media_engine.dart';
+import 'call_stats_sampler.dart';
 import 'models/call_ice_config.dart';
 
 /// Production [CallMediaEngine] backed by `flutter_webrtc`. Handles both audio
@@ -36,6 +39,13 @@ class WebrtcCallMediaEngine implements CallMediaEngine {
 
   RTCPeerConnection? _pc;
   MediaStream? _localStream;
+
+  /// The sender carrying the camera track, so camera-off can release the capture
+  /// device (replaceTrack(null)) and camera-on can attach a fresh track.
+  RTCRtpSender? _videoSender;
+
+  /// In-call quality sampler -> the content-free diagnostics trail.
+  CallStatsSampler? _stats;
   bool _closed = false;
   bool _video = false;
 
@@ -125,20 +135,37 @@ class WebrtcCallMediaEngine implements CallMediaEngine {
       final remote = RTCVideoRenderer();
       await remote.initialize();
       _remoteRenderer = remote;
+    } else if (kIsWeb) {
+      // A browser plays a remote stream only through a media element: unlike a
+      // phone (where libwebrtc plays call audio by itself) a voice call with no
+      // renderer is completely silent. flutter_webrtc's web renderer attaches the
+      // stream to a hidden <audio> element, so a voice call needs one too. It is
+      // never shown (the voice UI draws no video view).
+      final remote = RTCVideoRenderer();
+      await remote.initialize();
+      _remoteRenderer = remote;
     }
 
     final pc = await createPeerConnection(_rtcConfig);
     _pc = pc;
 
     for (final track in _localStream!.getTracks()) {
-      await pc.addTrack(track, _localStream!);
+      final sender = await pc.addTrack(track, _localStream!);
+      if (track.kind == 'video') _videoSender = sender;
     }
+    _stats = CallStatsSampler(
+      fetch: () => pc.getStats(),
+      onSample: (sample) {
+        ConnectionLog.instance.add(sample.toLogLine());
+      },
+    );
 
-    // Remote media (unified-plan): bind the peer's video track to the remote
-    // renderer when it arrives. Audio plays automatically and needs no renderer.
+    // Remote media (unified-plan): bind the peer's stream to the remote renderer
+    // when it arrives. On a phone audio plays by itself, so only video needs the
+    // renderer; in a browser the renderer is what plays the audio as well.
     pc.onTrack = (RTCTrackEvent event) {
       if (_closed) return;
-      if (event.track.kind == 'video' && event.streams.isNotEmpty) {
+      if ((event.track.kind == 'video' || kIsWeb) && event.streams.isNotEmpty) {
         _remoteRenderer?.srcObject = event.streams.first;
       }
     };
@@ -153,7 +180,14 @@ class WebrtcCallMediaEngine implements CallMediaEngine {
     };
     pc.onConnectionState = (RTCPeerConnectionState s) {
       if (_closed) return;
-      _conn.add(_mapState(s));
+      final mapped = _mapState(s);
+      if (mapped == CallConnectionState.connected) {
+        _stats?.start();
+      } else if (mapped == CallConnectionState.failed ||
+          mapped == CallConnectionState.closed) {
+        _stats?.stop();
+      }
+      _conn.add(mapped);
     };
   }
 
@@ -226,16 +260,44 @@ class WebrtcCallMediaEngine implements CallMediaEngine {
 
   @override
   Future<void> setCameraEnabled(bool enabled) async {
-    if (!_video) return;
-    for (final track in _localStream?.getVideoTracks() ?? const []) {
-      track.enabled = enabled;
-    }
+    if (!_video || _closed) return;
+    final stream = _localStream;
+    if (stream == null) return;
+    try {
+      if (!enabled) {
+        // Disabling a track leaves the camera capturing (light on, battery
+        // burning), so release the capture device: detach it from the sender and
+        // stop it. The peer just stops receiving frames (black/frozen).
+        for (final track in List.of(stream.getVideoTracks())) {
+          track.enabled = false;
+          await _videoSender?.replaceTrack(null);
+          await stream.removeTrack(track);
+          await track.stop();
+        }
+      } else if (stream.getVideoTracks().isEmpty) {
+        final cam = await navigator.mediaDevices.getUserMedia({
+          'audio': false,
+          'video': {
+            'facingMode': _frontCamera ? 'user' : 'environment',
+            'width': {'ideal': 640},
+            'height': {'ideal': 480},
+            'frameRate': {'ideal': 24},
+          },
+        });
+        final track = cam.getVideoTracks().first;
+        await stream.addTrack(track);
+        await _videoSender?.replaceTrack(track);
+        _localRenderer?.srcObject = stream;
+      }
+    } catch (_) {/* best-effort: never break the call over the camera */}
   }
 
   @override
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _stats?.stop();
+    _stats = null;
     // Detach + dispose renderers before tearing the stream/pc down (a renderer
     // holding a stopped track's srcObject can crash the platform view).
     try {

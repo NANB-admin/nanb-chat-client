@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../onboarding/widgets/nanb_button.dart';
 import 'passcode_entry.dart';
 
@@ -21,10 +21,18 @@ class AppLockGate extends ConsumerWidget {
     final prefs = ref.watch(appPreferencesProvider).value;
     final enabled = prefs.biometricUnlock || prefs.passcodeEnabled;
     final locked = ref.watch(appLockControllerProvider).isLocked;
+    final isLocked = enabled && locked;
     return Stack(
       children: [
-        child,
-        if (enabled && locked) const Positioned.fill(child: _LockScreen()),
+        // While locked the content underneath must not reach accessibility
+        // services (TalkBack / VoiceOver would otherwise read or act on the
+        // hidden chat): drop it from the semantics tree and block taps.
+        ExcludeSemantics(
+          excluding: isLocked,
+          child: IgnorePointer(ignoring: isLocked, child: child),
+        ),
+        if (isLocked)
+          const Positioned.fill(child: BlockSemantics(child: _LockScreen())),
       ],
     );
   }
@@ -153,7 +161,7 @@ class _LockScreenState extends ConsumerState<_LockScreen>
         const SizedBox(height: 24),
         Text(
           'Chat',
-          style: monoStyle(fontSize: 12, color: t.accent, letterSpacing: 4),
+          style: interStyle(fontSize: 12, color: t.accent, letterSpacing: 4),
         ),
         const Spacer(),
         PasscodeEntryView(
@@ -177,7 +185,7 @@ class _LockScreenState extends ConsumerState<_LockScreen>
         const SizedBox(height: 36),
         Text(
           'Chat',
-          style: monoStyle(fontSize: 12, color: t.accent, letterSpacing: 4),
+          style: interStyle(fontSize: 12, color: t.accent, letterSpacing: 4),
         ),
         const Spacer(),
         Icon(Icons.lock_outline, size: 44, color: t.text),

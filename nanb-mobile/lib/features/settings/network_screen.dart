@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/group_call_provider.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/network/tor/tor_controller.dart';
@@ -14,6 +16,7 @@ import 'app_preferences_notifier.dart';
 import 'widgets/catchup_diagnostics_row.dart';
 import 'widgets/connection_log_row.dart';
 import 'widgets/settings_scaffold.dart';
+import 'widgets/tor_switch_dialog.dart';
 
 class NetworkScreen extends ConsumerStatefulWidget {
   const NetworkScreen({super.key});
@@ -83,12 +86,36 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
     await notifier.setSocksProxyEnabled(enabled);
   }
 
-  /// Enabling/disabling built-in Tor switches the app's transport: persist the
+  /// How long a dropped call gets to tell the other side before the connection
+  /// it would use is torn down.
+  static const _hangupGrace = Duration(milliseconds: 1500);
+
+  /// Hangs up any live call, 1:1 or group.
+  Future<void> _dropActiveCalls() async {
+    // A controller that was never created can't be in a call.
+    final call = ref.exists(callControllerProvider)
+        ? ref.read(callControllerProvider)
+        : null;
+    final group = ref.exists(groupCallControllerProvider)
+        ? ref.read(groupCallControllerProvider)
+        : null;
+    final busy = (call?.isBusy ?? false) || (group?.isBusy ?? false);
+    if (!busy) return;
+    await call?.hangup();
+    await group?.hangup();
+    await Future<void>.delayed(_hangupGrace);
+  }
+
+  /// Enabling/disabling built-in Tor switches the app's transport, so the user
+  /// confirms first and any call is ended. Then: persist the
   /// pref (the app-root listener starts/stops the Tor engine), then tear down
   /// the active session + rebuild the HTTP/WS clients so the next chat-list
   /// entry connects through (or away from) Tor — same mechanism as a server-URL
   /// change. While Tor bootstraps, socksProxyProvider holds traffic fail-closed.
   Future<void> _setBuiltInTor(bool enabled, AppPreferencesNotifier notifier) async {
+    if (!await confirmTorSwitch(context, enabling: enabled) || !mounted) return;
+    await _dropActiveCalls();
+    if (!mounted) return;
     await notifier.setBuiltInTorEnabled(enabled);
     await ref.read(conversationsProvider).disconnect();
     ref.invalidate(apiClientProvider);
@@ -107,7 +134,7 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
         final suffix = (detail != null && detail.isNotEmpty) ? ' — $detail' : '';
         return 'Connecting to the Tor network… $pct%$suffix';
       case TorPhase.connected:
-        return 'Connected. All traffic is routed over Tor.';
+        return 'Connected. Routed over Tor, except calls.';
       case TorPhase.error:
         return 'Tor error: ${tor.status.message ?? 'failed'} — retrying.';
     }
@@ -213,7 +240,7 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
                     _saved
                         ? 'Saved. The next chat-list entry will reconnect against the new URL.'
                         : 'New URL applies on save — the active WebSocket is torn down and reconnects.',
-                    style: monoStyle(
+                    style: interStyle(
                       fontSize: 10,
                       color: _saved ? t.accent : t.textMuted,
                       letterSpacing: 0.3,
@@ -271,7 +298,9 @@ class _NetworkScreenState extends ConsumerState<NetworkScreen> {
             child: Text(
               'Hides your IP from the server by routing through the Tor network — '
               'no Orbot or other app needed. Connecting can take a few seconds; '
-              'while it does, traffic is held rather than sent in the clear.',
+              'while it does, traffic is held rather than sent in the clear. '
+              'Calls are not routed through Tor: during a call, our relay can '
+              'still see your IP address.',
               style: TextStyle(fontSize: 12, color: t.textMuted, height: 1.5),
             ),
           ),
@@ -488,7 +517,7 @@ class _SwitchRow extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   sub,
-                  style: monoStyle(fontSize: 10, color: t.textMuted, letterSpacing: 0.3),
+                  style: interStyle(fontSize: 10, color: t.textMuted, letterSpacing: 0.3),
                 ),
               ],
             ),

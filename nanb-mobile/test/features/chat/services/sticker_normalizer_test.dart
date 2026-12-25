@@ -2,7 +2,10 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nanb_chat/features/chat/models/sticker_too_large_exception.dart';
 import 'package:nanb_chat/features/chat/services/sticker_normalizer.dart';
+
+import '../support/animated_gif.dart';
 
 /// Encodes a solid [width]x[height] image as PNG.
 Future<Uint8List> _png(int width, int height) async {
@@ -69,6 +72,30 @@ void main() {
     final result = await normalizer.normalize(bytes, 'image/jpeg');
 
     expect(result!.mimeType, 'image/png');
+  });
+
+  test('keeps an animation over the still-image size limit byte-for-byte',
+      () async {
+    final bytes = animatedGif(minBytes: StickerNormalizer.maxKeepBytes + 1);
+
+    final result = await normalizer.normalize(bytes, 'image/gif');
+
+    expect(result!.bytes, bytes);
+  });
+
+  test('keeps an animation wider than the max side byte-for-byte', () async {
+    final bytes = animatedGif(width: 800, height: 600);
+
+    final result = await normalizer.normalize(bytes, 'image/gif');
+
+    expect(result!.bytes, bytes);
+  });
+
+  test('refuses an animation too big to keep rather than freezing it', () {
+    final bytes = animatedGif(minBytes: StickerNormalizer.maxAnimatedBytes + 1);
+
+    expect(normalizer.normalize(bytes, 'image/gif'),
+        throwsA(isA<StickerTooLargeException>()));
   });
 
   test('returns null for bytes that are not an image', () async {

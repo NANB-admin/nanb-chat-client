@@ -7,6 +7,12 @@ abstract final class PushKind {
   /// instead of showing a generic "new message" banner.
   static const call = 'call';
 
+  /// A "stop ringing" call signal (answered on another of the user's devices, or
+  /// the caller gave up). Unlike [silent] it DOES wake a closed or backgrounded
+  /// device — so the incoming-call ring it is still showing can be dismissed —
+  /// but it never raises a banner of its own.
+  static const callCancel = 'call_cancel';
+
   /// A pure control/protocol envelope (read/delivery receipt, reaction, pin,
   /// request-decision, MLS Welcome, sealed-sender access-key share, non-invite
   /// call signal). It carries no user-visible content, so it must NEVER raise a

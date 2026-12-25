@@ -8,8 +8,8 @@ import 'package:nanb_chat/features/chat/widgets/message_bubble_image.dart';
 // A valid 1x1 transparent PNG — real bytes so `Image.memory` can resolve
 // without logging a decode error during the pump.
 final Uint8List _onePxPng = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9Q'
-  'DwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYA'
+  'AjCB0C8AAAAASUVORK5CYII=',
 );
 
 Widget _host(Widget child) => MaterialApp(

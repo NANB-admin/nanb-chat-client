@@ -13,12 +13,12 @@ class ReplyComposerBanner extends StatelessWidget {
   const ReplyComposerBanner({
     super.key,
     required this.t,
-    required this.sender,
+    required this.title,
     required this.preview,
     required this.onCancel,
   });
   final DesignTokens t;
-  final String sender;
+  final String title;
   final String preview;
   final VoidCallback onCancel;
 
@@ -40,7 +40,7 @@ class ReplyComposerBanner extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Replying to $sender',
+                  title,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,

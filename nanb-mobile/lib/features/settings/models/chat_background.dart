@@ -1,16 +1,18 @@
 import 'package:flutter/painting.dart';
 
+import '../../../app/design_tokens.dart';
 import 'chat_pattern.dart';
 
 /// The backdrop behind the messages in every chat thread.
 ///
-/// [nanb] (the default) is the theme background with a tumbled "NANb" wordmark
-/// pattern; [none] is the plain flat theme background. The named presets are soft
+/// [dots] (the default) is a soft gradient with micro dots. [nanb] is the theme
+/// background with a tumbled "NANb" wordmark pattern; [none] is the plain flat theme background. The named presets are soft
 /// gradients with a light and a dark variant, so they follow the app theme, and
 /// some also carry a [pattern].
 /// [custom] is a photo the user picked; its file path is stored separately in
 /// `AppPreferences.chatBackgroundPath`.
 enum ChatBackground {
+  dots('Dots'),
   nanb('NANb'),
   doodles('Doodles'),
   confetti('Confetti'),
@@ -31,6 +33,8 @@ enum ChatBackground {
   /// The repeating design drawn over the backdrop, or null for none.
   ChatPattern? get pattern {
     switch (this) {
+      case ChatBackground.dots:
+        return ChatPattern.microDots;
       case ChatBackground.nanb:
         return ChatPattern.nanb;
       case ChatBackground.doodles:
@@ -55,6 +59,9 @@ enum ChatBackground {
       case ChatBackground.doodles:
       case ChatBackground.custom:
         return null;
+      case ChatBackground.dots:
+        final t = dark ? DesignTokens.dark : DesignTokens.light;
+        return [t.bg, t.wallpaperEnd];
       case ChatBackground.confetti:
         return dark
             ? const [Color(0xFF2A1A2E), Color(0xFF3F2347)]
@@ -93,7 +100,7 @@ enum ChatBackground {
   static ChatBackground fromName(String? name) {
     return ChatBackground.values.firstWhere(
       (b) => b.name == name,
-      orElse: () => ChatBackground.nanb,
+      orElse: () => ChatBackground.dots,
     );
   }
 }

@@ -6,9 +6,10 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../chat/widgets/nanb_avatar.dart';
 import 'call_controller.dart';
+import 'call_round_button.dart';
 import 'models/call_session.dart';
 import 'models/call_signal.dart';
 import 'webrtc_call_media_engine.dart';
@@ -138,11 +139,11 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             const Spacer(flex: 2),
             NanbAvatar(name: name, size: 96),
             const SizedBox(height: 20),
-            Text(name, style: monoStyle(fontSize: 20, color: t.text)),
+            Text(name, style: interStyle(fontSize: 20, color: t.text)),
             const SizedBox(height: 8),
             Text(
               _statusLine(s),
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 13,
                 color: t.textMuted,
                 letterSpacing: 0.5,
@@ -182,7 +183,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             )
           else
             Container(
-              color: const Color(0xFF111317),
+              color: DesignTokens.dark.sunken,
               alignment: Alignment.center,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -190,7 +191,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                   NanbAvatar(name: name, size: 88),
                   const SizedBox(height: 18),
                   Text(name,
-                      style: monoStyle(fontSize: 18, color: Colors.white)),
+                      style: interStyle(fontSize: 18, color: Colors.white)),
                 ],
               ),
             ),
@@ -217,7 +218,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                                   .RTCVideoViewObjectFitCover,
                             )
                           : Container(
-                              color: const Color(0xFF22262C),
+                              color: DesignTokens.dark.surface,
                               alignment: Alignment.center,
                               child: const Icon(Icons.videocam_off,
                                   color: Colors.white54, size: 26),
@@ -295,11 +296,11 @@ class _TopScrim extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(name,
-                style: monoStyle(fontSize: 18, color: Colors.white)),
+                style: interStyle(fontSize: 18, color: Colors.white)),
             const SizedBox(height: 4),
             Text(
               status,
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 12,
                 color: Colors.white70,
                 letterSpacing: 0.5,
@@ -338,14 +339,14 @@ class _Controls extends StatelessWidget {
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            _RoundButton(
+            CallRoundButton(
               key: const ValueKey('call-decline'),
               icon: Icons.call_end,
               color: t.danger,
               label: 'Decline',
               onTap: controller.decline,
             ),
-            _RoundButton(
+            CallRoundButton(
               key: const ValueKey('call-accept'),
               icon: isVideo ? Icons.videocam : Icons.call,
               color: const Color(0xFF2E9E5B),
@@ -357,7 +358,7 @@ class _Controls extends StatelessWidget {
       case CallStatus.outgoingRinging:
       case CallStatus.connecting:
         return Center(
-          child: _RoundButton(
+          child: CallRoundButton(
             key: const ValueKey('call-end'),
             icon: Icons.call_end,
             color: t.danger,
@@ -369,7 +370,7 @@ class _Controls extends StatelessWidget {
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            _RoundButton(
+            CallRoundButton(
               key: const ValueKey('call-mute'),
               icon: session.micMuted ? Icons.mic_off : Icons.mic,
               color: session.micMuted ? t.accent : _idleColor,
@@ -378,7 +379,7 @@ class _Controls extends StatelessWidget {
               onTap: () => controller.setMicMuted(!session.micMuted),
             ),
             if (isVideo) ...[
-              _RoundButton(
+              CallRoundButton(
                 key: const ValueKey('call-camera'),
                 icon:
                     session.cameraEnabled ? Icons.videocam : Icons.videocam_off,
@@ -388,7 +389,7 @@ class _Controls extends StatelessWidget {
                 onTap: () =>
                     controller.setCameraEnabled(!session.cameraEnabled),
               ),
-              _RoundButton(
+              CallRoundButton(
                 key: const ValueKey('call-flip'),
                 icon: Icons.flip_camera_ios,
                 color: _idleColor,
@@ -397,14 +398,14 @@ class _Controls extends StatelessWidget {
                 onTap: session.cameraEnabled ? controller.switchCamera : null,
               ),
             ],
-            _RoundButton(
+            CallRoundButton(
               key: const ValueKey('call-end'),
               icon: Icons.call_end,
               color: t.danger,
               label: 'End',
               onTap: controller.hangup,
             ),
-            _RoundButton(
+            CallRoundButton(
               key: const ValueKey('call-speaker'),
               icon: session.speakerOn ? Icons.volume_up : Icons.volume_down,
               color: session.speakerOn ? t.accent : _idleColor,
@@ -417,51 +418,5 @@ class _Controls extends StatelessWidget {
       case CallStatus.ended:
         return const SizedBox(height: 64);
     }
-  }
-}
-
-class _RoundButton extends StatelessWidget {
-  const _RoundButton({
-    super.key,
-    required this.icon,
-    required this.color,
-    required this.label,
-    required this.onTap,
-    this.iconColor = Colors.white,
-  });
-  final IconData icon;
-  final Color color;
-  final Color iconColor;
-  final String label;
-
-  /// Null disables the button (dimmed) — e.g. flip while the camera is off.
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = DesignTokens.of(context);
-    final disabled = onTap == null;
-    return Opacity(
-      opacity: disabled ? 0.4 : 1,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Material(
-            color: color,
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Icon(icon, color: iconColor, size: 24),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(label, style: monoStyle(fontSize: 11, color: t.textMuted)),
-        ],
-      ),
-    );
   }
 }

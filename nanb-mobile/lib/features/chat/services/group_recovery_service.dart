@@ -297,7 +297,8 @@ class GroupRecoveryService {
         ));
         final epoch = await _crypto.currentEpoch(groupId);
         await _host.db.updateConversationGroupFields(groupId, mlsEpoch: epoch);
-        _host.setConversation(groupId, live.copyWith(mlsEpoch: epoch));
+        _host.setConversation(groupId,
+            (_host.conversation(groupId) ?? live).copyWith(mlsEpoch: epoch));
         _host.notifyHost();
       });
     } catch (e) {

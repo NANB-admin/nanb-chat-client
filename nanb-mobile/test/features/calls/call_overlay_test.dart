@@ -3,14 +3,19 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nanb_chat/app/design_tokens.dart';
+import 'package:nanb_chat/app/group_call_provider.dart';
 import 'package:nanb_chat/app/providers.dart';
 import 'package:nanb_chat/app/theme.dart';
 import 'package:nanb_chat/features/calls/call_controller.dart';
 import 'package:nanb_chat/features/calls/call_media_engine.dart';
 import 'package:nanb_chat/features/calls/call_overlay.dart';
 import 'package:nanb_chat/features/calls/call_transport.dart';
+import 'package:nanb_chat/features/calls/group_call_controller.dart';
 import 'package:nanb_chat/features/calls/models/call_session.dart';
 import 'package:nanb_chat/features/calls/models/call_signal.dart';
+
+import 'support/group_call_fakes.dart';
 
 class _FakeEngine implements CallMediaEngine {
   final _ice = StreamController<Map<String, dynamic>>.broadcast();
@@ -62,8 +67,19 @@ class _NoopTransport implements CallTransport {
 
 void main() {
   late CallController controller;
+  late GroupCallController idleGroup;
 
   setUp(() {
+    idleGroup = GroupCallController(
+      engineFactory: () => throw UnimplementedError(),
+      transport: RecordingGroupTransport(),
+      canCall: (_) => false,
+      membersOf: (_) => const [],
+      groupName: (_) => '',
+      selfDeviceId: () => 'my-dev',
+      selfAccountId: () => 'me',
+      generateCallId: () => 'g',
+    );
     controller = CallController(
       engineFactory: () => _FakeEngine(),
       transport: _NoopTransport(),
@@ -78,7 +94,11 @@ void main() {
   // teardown, so we don't dispose it here (that would double-dispose).
 
   Widget wrap(FocusNode composerFocus) => ProviderScope(
-        overrides: [callControllerProvider.overrideWith((ref) => controller)],
+        overrides: [
+          callControllerProvider.overrideWith((ref) => controller),
+          // Idle group controller: keeps the group layer off real storage.
+          groupCallControllerProvider.overrideWith((ref) => idleGroup),
+        ],
         child: MaterialApp(
           theme: buildLightTheme(),
           home: Scaffold(
@@ -166,6 +186,19 @@ void main() {
     await tester.pump();
 
     expect(find.byKey(const ValueKey('call-banner')), findsNothing);
+  });
+
+  testWidgets('the minimized call banner is filled with the theme accent',
+      (tester) async {
+    await tester.pumpWidget(wrap(FocusNode()));
+    await answer(tester);
+    await tester.tap(find.byKey(const ValueKey('call-minimize')));
+    await tester.pump();
+
+    final banner = tester
+        .widget<Material>(find.byKey(const ValueKey('call-banner')));
+
+    expect(banner.color, DesignTokens.light.accent);
   });
 
   testWidgets('ending the call from the banner hangs up', (tester) async {

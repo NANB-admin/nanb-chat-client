@@ -103,7 +103,8 @@ class DioLinkPageLoader implements LinkPageLoader {
         if (status < 200 || status >= 300) return null;
         final type = (res.headers.value('content-type') ?? '').toLowerCase();
         if (!acceptsType(type)) return null;
-        return _readCapped(res.data!, maxBytes, allowTruncation);
+        // Awaited so a mid-stream failure lands in the catch below.
+        return await _readCapped(res.data!, maxBytes, allowTruncation);
       }
       return null; // too many redirects
     } catch (_) {

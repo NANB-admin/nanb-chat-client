@@ -114,6 +114,7 @@ void main() {
     test('runs challenge/response and saves a fully populated session',
         () async {
       when(() => crypto.currentIdentity()).thenAnswer((_) async => identity);
+      when(() => crypto.mlsWipe()).thenAnswer((_) async {});
       when(() => crypto.mlsInit()).thenAnswer((_) async {});
       when(() => api.requestChallenge(
             username: any(named: 'username'),
@@ -157,6 +158,52 @@ void main() {
       expect((await sessions.current())!.accountId, 'acc-1');
       // Signed the server's challenge with this device's own key.
       verify(() => crypto.signWithIdentity(identity, const [1, 2, 3])).called(1);
+    });
+
+    test('starts the new device on an empty MLS store', () async {
+      // A re-link reuses this browser's identity, so its MLS store would be the
+      // previous link's, whose client names the OLD device id.
+      when(() => crypto.currentIdentity()).thenAnswer((_) async => identity);
+      when(() => crypto.mlsWipe()).thenAnswer((_) async {});
+      when(() => crypto.mlsInit()).thenAnswer((_) async {});
+      when(() => api.requestChallenge(
+            username: any(named: 'username'),
+            deviceId: any(named: 'deviceId'),
+          )).thenAnswer((_) async =>
+          ChallengeReply(challenge: const [1, 2, 3], expiresAt: DateTime.utc(2030)));
+      when(() => crypto.signWithIdentity(identity, any()))
+          .thenAnswer((_) async => List<int>.filled(64, 5));
+      when(() => api.submitSession(
+            username: any(named: 'username'),
+            deviceId: any(named: 'deviceId'),
+            challenge: any(named: 'challenge'),
+            signature: any(named: 'signature'),
+          )).thenAnswer((_) async => const JwtSession(
+            accountId: '',
+            deviceId: 'dev-2',
+            jwt: 'JWT',
+            username: 'nass',
+          ));
+      when(() => crypto.mlsEnsureClient(any())).thenAnswer((_) async {});
+      when(() => crypto.mintKeyPackages(count: any(named: 'count')))
+          .thenAnswer((_) async => [
+                <int>[1]
+              ]);
+      when(() => api.setBearerToken(any())).thenReturn(null);
+      when(() => api.publishKeyPackages(any())).thenAnswer((_) async => 1);
+
+      await notifier.completeClaim(const PendingDevice(
+        linked: true,
+        accountId: 'acc-1',
+        deviceId: 'dev-2',
+        username: 'nass',
+      ));
+
+      verifyInOrder([
+        () => crypto.mlsWipe(),
+        () => crypto.mlsInit(),
+        () => crypto.mlsEnsureClient('dev-2'),
+      ]);
     });
 
     test('throws IncompleteLinkException when the pending record is not linked',

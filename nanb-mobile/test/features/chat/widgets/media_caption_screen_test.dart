@@ -1,13 +1,6 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/features/chat/widgets/media_caption_screen.dart';
-
-final _imageBytes = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9Q'
-  'DwADhgGAWjR9awAAAABJRU5ErkJggg==',
-);
 
 Future<void> _openPreview(
   WidgetTester tester, {
@@ -23,7 +16,7 @@ Future<void> _openPreview(
               final caption = await Navigator.of(context).push<String>(
                 MaterialPageRoute(
                   builder: (_) => MediaCaptionScreen(
-                    bytes: _imageBytes,
+                    preview: const Text('zaid.mp4'),
                     initialCaption: initialCaption,
                   ),
                 ),
@@ -47,7 +40,7 @@ void main() {
     var completed = false;
     await _openPreview(tester, onResult: (_) => completed = true);
 
-    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('zaid.mp4'), findsOneWidget);
     expect(completed, isFalse);
   });
 

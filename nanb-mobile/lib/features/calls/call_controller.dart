@@ -29,12 +29,21 @@ class CallController extends ChangeNotifier {
     required String Function() selfDeviceId,
     required String Function() generateCallId,
     void Function(CallSession ended)? onCallEnded,
+    bool Function()? otherCallBusy,
     DateTime Function()? clock,
     Duration pushRingTimeout = const Duration(seconds: 60),
     Duration acceptedAwaitingInviteTimeout = const Duration(seconds: 90),
     Duration outgoingRingTimeout = const Duration(seconds: 60),
     Duration iceRecoveryWindow = const Duration(seconds: 20),
-    Duration mediaDropWindow = const Duration(seconds: 12),
+    Duration mediaDropWindow = const Duration(seconds: 5),
+    Duration iceGiveUpWindow = const Duration(seconds: 45),
+    List<Duration> iceRestartBackoff = const [
+      Duration.zero,
+      Duration(seconds: 2),
+      Duration(seconds: 5),
+      Duration(seconds: 10),
+    ],
+    Duration staleInviteAge = const Duration(seconds: 60),
     Duration connectTimeout = const Duration(seconds: 60),
     Duration connectRetryInterval = const Duration(seconds: 15),
   })  : _engineFactory = engineFactory,
@@ -43,12 +52,16 @@ class CallController extends ChangeNotifier {
         _selfDeviceId = selfDeviceId,
         _generateCallId = generateCallId,
         _onCallEnded = onCallEnded,
+        _otherCallBusy = otherCallBusy,
         _now = clock ?? DateTime.now,
         _pushRingTimeout = pushRingTimeout,
         _acceptedAwaitingInviteTimeout = acceptedAwaitingInviteTimeout,
         _outgoingRingTimeout = outgoingRingTimeout,
         _iceRecoveryWindow = iceRecoveryWindow,
         _mediaDropWindow = mediaDropWindow,
+        _iceGiveUpWindow = iceGiveUpWindow,
+        _iceRestartBackoff = iceRestartBackoff,
+        _staleInviteAge = staleInviteAge,
         _connectTimeout = connectTimeout,
         _connectRetryInterval = connectRetryInterval;
 
@@ -58,6 +71,10 @@ class CallController extends ChangeNotifier {
   final String Function() _selfDeviceId;
   final String Function() _generateCallId;
   final void Function(CallSession ended)? _onCallEnded;
+
+  /// True while a different kind of call (a GROUP call) is live on this device,
+  /// so a 1:1 can neither be placed nor answered on top of it.
+  final bool Function()? _otherCallBusy;
   final DateTime Function() _now;
 
   /// How long a from-push placeholder ring waits for the real invite to catch
@@ -89,10 +106,22 @@ class CallController extends ChangeNotifier {
   /// call. On a connection `failed` the CALLER re-offers with fresh ICE (up to
   /// [_maxIceRestarts] times); the CALLEE waits for that re-offer rather than
   /// ending, giving up only after [_iceRecoveryWindow]. Reset on `connected`.
+  ///
+  /// The number of restarts is bounded by [_iceRestartBackoff]'s length (each
+  /// entry is the wait before that attempt), and the CALLER has a hard
+  /// [_iceGiveUpWindow] deadline from the first failure of an episode so it can
+  /// never retry forever.
   int _iceRestarts = 0;
-  static const int _maxIceRestarts = 2;
+  bool _iceRestartPending = false;
+  Timer? _iceRestartTimer;
   Timer? _iceRecoveryTimer;
   final Duration _iceRecoveryWindow;
+  final Duration _iceGiveUpWindow;
+  final List<Duration> _iceRestartBackoff;
+
+  /// An invite older than this (by the caller's own send time) is logged as a
+  /// missed call instead of ringing.
+  final Duration _staleInviteAge;
 
   /// Liveness watchdog for an ACTIVE call. WebRTC surfaces a vanished peer as
   /// `disconnected` (the engine maps it to [CallConnectionState.connecting]) and
@@ -213,7 +242,7 @@ class CallController extends ChangeNotifier {
     required String peerUsername,
     CallMediaKind kind = CallMediaKind.audio,
   }) async {
-    if (isBusy) return;
+    if (isBusy || (_otherCallBusy?.call() ?? false)) return;
     if (!_canCall(conversationId)) return;
 
     final callId = _generateCallId();
@@ -244,6 +273,7 @@ class CallController extends ChangeNotifier {
           callId: callId,
           mediaKind: kind,
           fromDeviceId: _selfDeviceId(),
+          sentAtMs: _now().toUtc().millisecondsSinceEpoch,
         ),
       );
     } catch (_) {
@@ -319,6 +349,24 @@ class CallController extends ChangeNotifier {
     });
   }
 
+  /// A "stop ringing" PUSH for [conversationId] (the call was answered on another
+  /// of our devices, or the caller gave up) reached a phone that may not have
+  /// received the cancel signal itself — e.g. a suspended iPhone showing a
+  /// CallKit ring. Ends the ringing call for that conversation and returns true;
+  /// an answered / connecting / outgoing call, or a different conversation, is
+  /// left strictly alone (a stale cancel must never hang up a live call).
+  Future<bool> cancelFromPush(String conversationId) async {
+    final s = _session;
+    if (s == null ||
+        s.conversationId != conversationId ||
+        s.direction != CallDirection.incoming ||
+        s.status != CallStatus.incomingRinging) {
+      return false;
+    }
+    await _end(CallEndReason.answeredElsewhere);
+    return true;
+  }
+
   /// Callee accepts the ringing call.
   Future<void> accept() async {
     final s = _session;
@@ -352,9 +400,6 @@ class CallController extends ChangeNotifier {
   /// [accept] and the [_onInvite] reconcile path (answer-before-invite).
   Future<void> _doAccept(CallSession s) async {
     _armConnectTimeout(); // bound the callee's connect phase (status: connecting)
-    // We are the answering device: tell our OTHER devices to stop ringing now,
-    // directly, instead of waiting for the caller to notice the accept.
-    _stopSiblingRings(s);
     // Ship the accept and bring up local media CONCURRENTLY. The accept is a
     // full E2EE submit — a Tor round trip on a cold circuit — and the engine
     // needs nothing from it, so serialising the two simply added that whole leg
@@ -376,6 +421,11 @@ class CallController extends ChangeNotifier {
     // Start as callee and wait for the caller's offer.
     await _startEngine(isCaller: false);
     await accepted;
+    // We are the answering device: tell our OTHER devices to stop ringing. Sent
+    // only AFTER the accept is on the wire (and detached): it is a full E2EE
+    // submit on the same per-conversation FIFO lock, so queuing it ahead of the
+    // accept delayed the very signal that starts the connection.
+    _stopSiblingRings(s);
     // The accept never left this device, so the caller will never send an offer
     // and nothing will ever arrive: fail NOW rather than holding the user on
     // "Connecting…" for the whole connect window. (Previously this threw out of
@@ -532,7 +582,9 @@ class CallController extends ChangeNotifier {
         await _onInvite(sig, fromAccountId, fromDeviceId, conversationId,
             peerUsername);
       case CallSignalType.ringing:
-        // Informational — the outgoing UI already shows "ringing". No-op.
+        // Informational and no longer sent by this build (the outgoing UI
+        // already shows "ringing"; it cost the callee a wasted E2EE submit).
+        // Older callees still send it, so it stays a no-op.
         break;
       case CallSignalType.accept:
         await _onAccept(sig, fromDeviceId);
@@ -579,7 +631,13 @@ class CallController extends ChangeNotifier {
             _session!.direction == CallDirection.incoming &&
             (_session!.status == CallStatus.incomingRinging ||
                 _session!.status == CallStatus.connecting)) {
-          await _end(CallEndReason.cancelled);
+          // A cancel naming a winning device means another of OUR devices
+          // answered — not a caller give-up — so it must not log as missed.
+          final answeredElsewhere = sig.fromDeviceId != null &&
+              sig.fromDeviceId!.isNotEmpty;
+          await _end(answeredElsewhere
+              ? CallEndReason.answeredElsewhere
+              : CallEndReason.cancelled);
         }
       case CallSignalType.hangup:
         if (_matchesTeardown(sig, conversationId)) {
@@ -598,6 +656,14 @@ class CallController extends ChangeNotifier {
     // Another of our devices already answered/declined this call (or the caller
     // cancelled it) and that stop-ring beat the invite here: don't ring.
     if (_stoppedCallIds.contains(sig.callId)) return;
+    // Stale invite: it sat in a queue (catch-up, a slow wake) long after the
+    // caller gave up. Ringing for it is a phantom call: record it as missed.
+    if (_isStaleInvite(sig)) {
+      _rememberStopped(sig.callId);
+      await _logStaleInviteAsMissed(
+          sig, fromAccountId, fromDeviceId, conversationId, peerUsername);
+      return;
+    }
     // The user already DECLINED this conversation's push ring before the invite
     // caught up → auto-decline the late invite instead of re-ringing.
     if (conversationId != null && _wasRecentlyDeclined(conversationId)) {
@@ -636,16 +702,6 @@ class CallController extends ChangeNotifier {
         startedAt: placeholder.startedAt,
       );
       notifyListeners();
-      // Tell the caller a device is ringing (their UI shows "ringing").
-      // DETACHED: it is informational only, and this is the answer-before-invite
-      // path — the user has already tapped Accept, so making the accept wait out
-      // a whole E2EE submit of a cosmetic signal is the worst possible place to
-      // spend a Tor round trip.
-      _signalDetached(() => _transport.sendToDevice(
-            toAccountId: fromAccountId,
-            toDeviceId: fromDeviceId,
-            signal: CallSignal.ringing(sig.callId),
-          ));
       if (accepting) {
         _wantAcceptOnInvite = false;
         await _doAccept(_session!);
@@ -656,6 +712,17 @@ class CallController extends ChangeNotifier {
     // redelivery / catchup overlap). Without this it fell through to `isBusy`
     // and busy-declined OUR OWN call, killing it on the caller's side.
     if (_session?.isLive == true && _session!.callId == sig.callId) return;
+    // Glare where OUR call loses the tie-break: the user just tried to call this
+    // peer, so answering their (winning) invite for them is what they want.
+    final before = _session;
+    final glareLoss = before != null &&
+        before.isLive &&
+        before.direction == CallDirection.outgoing &&
+        before.status == CallStatus.outgoingRinging &&
+        before.conversationId == conversationId &&
+        before.peerAccountId == fromAccountId &&
+        before.callId != sig.callId &&
+        before.callId.compareTo(sig.callId) >= 0;
     await _resolveSamePeerInvite(sig, fromAccountId, conversationId);
     final afterResolve = _session;
     if (afterResolve != null &&
@@ -667,7 +734,7 @@ class CallController extends ChangeNotifier {
       return; // glare, and OUR call won — the peer yields when ours reaches it
     }
     // Already in a call → tell them we're busy (auto-decline).
-    if (isBusy) {
+    if (isBusy || (_otherCallBusy?.call() ?? false)) {
       await _transport.sendToDevice(
         toAccountId: fromAccountId,
         toDeviceId: fromDeviceId,
@@ -691,15 +758,47 @@ class CallController extends ChangeNotifier {
       startedAt: _now(),
     );
     notifyListeners();
+    if (glareLoss) unawaited(accept());
+  }
 
-    // Informational only (the caller's UI shows "ringing"), and detached for the
-    // same reason as above: the user can tap Accept at any moment and [accept]
-    // must not queue behind a cosmetic signal on the conversation's FIFO lock.
-    _signalDetached(() => _transport.sendToDevice(
-          toAccountId: fromAccountId,
-          toDeviceId: fromDeviceId,
-          signal: CallSignal.ringing(sig.callId),
-        ));
+  bool _isStaleInvite(CallSignal sig) {
+    final sentAt = sig.sentAtMs;
+    if (sentAt == null) return false;
+    final age = _now().toUtc().millisecondsSinceEpoch - sentAt;
+    return age > _staleInviteAge.inMilliseconds;
+  }
+
+  /// A stale invite never rings; it is written to the call log as missed. A
+  /// from-push placeholder ring for the same conversation is ended as missed.
+  Future<void> _logStaleInviteAsMissed(
+    CallSignal sig,
+    String fromAccountId,
+    String fromDeviceId,
+    String? conversationId,
+    String? peerUsername,
+  ) async {
+    if (conversationId == null) return;
+    final placeholder = _session;
+    if (placeholder != null &&
+        placeholder.awaitingInvite &&
+        placeholder.isLive &&
+        placeholder.conversationId == conversationId) {
+      await _end(CallEndReason.missed);
+      return;
+    }
+    if (!_canCall(conversationId)) return;
+    _onCallEnded?.call(CallSession(
+      callId: sig.callId,
+      conversationId: conversationId,
+      peerAccountId: fromAccountId,
+      peerUsername: peerUsername ?? '',
+      peerDeviceId: fromDeviceId,
+      direction: CallDirection.incoming,
+      status: CallStatus.ended,
+      mediaKind: sig.mediaKind ?? CallMediaKind.audio,
+      startedAt: _now(),
+      endReason: CallEndReason.missed,
+    ));
   }
 
   /// An invite from the SAME peer, in the SAME conversation, while we hold a
@@ -932,6 +1031,9 @@ class CallController extends ChangeNotifier {
     _iceRestarts = 0;
     _iceRecoveryTimer?.cancel();
     _iceRecoveryTimer = null;
+    _iceRestartTimer?.cancel();
+    _iceRestartTimer = null;
+    _iceRestartPending = false;
     _resetNegotiation();
     final started = Completer<void>();
     _engineStarted = started;
@@ -954,6 +1056,17 @@ class CallController extends ChangeNotifier {
       return;
     }
     started.complete();
+    // A video call defaults to the loudspeaker (the phone is held away to look at
+    // the screen); the user can still switch to the earpiece.
+    final live = _session;
+    if (live != null && live.isLive && live.mediaKind == CallMediaKind.video) {
+      try {
+        await engine.setSpeakerOn(true);
+        if (_session?.callId == live.callId) {
+          _session = _session!.copyWith(speakerOn: true);
+        }
+      } catch (_) {/* best-effort */}
+    }
     // The engine (and, for video, its renderers + local preview) now exists —
     // notify so the in-call UI can bind to it. Harmless for audio calls.
     notifyListeners();
@@ -1037,7 +1150,7 @@ class CallController extends ChangeNotifier {
         _armConnectRetry();
         return;
       }
-      if (_iceRestarts < _maxIceRestarts && _engine != null) {
+      if (_iceRestarts < _iceRestartBackoff.length && _engine != null) {
         _iceRestarts++;
         unawaited(_attemptIceRestart(s)); // re-arms once the re-offer is out
       }
@@ -1066,6 +1179,9 @@ class CallController extends ChangeNotifier {
         // A successful (re)connect clears the ICE-recovery budget + timer and
         // the media-drop watchdog (this WAS a transient blip after all).
         _iceRestarts = 0;
+        _iceRestartPending = false;
+        _iceRestartTimer?.cancel();
+        _iceRestartTimer = null;
         _iceRecoveryTimer?.cancel();
         _iceRecoveryTimer = null;
         _mediaDropTimer?.cancel();
@@ -1136,14 +1252,13 @@ class CallController extends ChangeNotifier {
   /// its retries — hangs up).
   void _handleIceFailure(CallSession s) {
     if (s.direction == CallDirection.outgoing) {
-      if (_iceRestarts < _maxIceRestarts &&
-          _engine != null &&
-          s.peerDeviceId.isNotEmpty) {
-        _iceRestarts++;
-        unawaited(_attemptIceRestart(s));
-        return;
-      }
-      unawaited(_end(CallEndReason.failed));
+      // Hard deadline for the whole recovery episode, so a caller whose
+      // restarts keep failing (or whose re-offers can't be sent) gives up.
+      _iceRecoveryTimer ??= Timer(_iceGiveUpWindow, () {
+        final live = _session;
+        if (live != null && live.isLive) unawaited(_end(CallEndReason.failed));
+      });
+      _scheduleIceRestart(s);
     } else {
       _iceRecoveryTimer ??= Timer(_iceRecoveryWindow, () {
         // Fired without a reconnect — a successful reconnect cancels this timer
@@ -1159,9 +1274,38 @@ class CallController extends ChangeNotifier {
     }
   }
 
+  /// Caller: queue the next ICE restart after its backoff, or end the call when
+  /// the budget is spent. One restart is in flight / pending at a time.
+  void _scheduleIceRestart(CallSession s) {
+    if (_iceRestartPending) return;
+    if (_iceRestarts >= _iceRestartBackoff.length ||
+        _engine == null ||
+        s.peerDeviceId.isEmpty) {
+      unawaited(_end(CallEndReason.failed));
+      return;
+    }
+    final delay = _iceRestartBackoff[_iceRestarts];
+    _iceRestarts++;
+    _iceRestartPending = true;
+    void run() {
+      _iceRestartTimer = null;
+      _iceRestartPending = false;
+      final live = _session;
+      if (live == null || !live.isLive || live.callId != s.callId) return;
+      unawaited(_attemptIceRestart(live));
+    }
+
+    if (delay == Duration.zero) {
+      run();
+    } else {
+      _iceRestartTimer = Timer(delay, run);
+    }
+  }
+
   /// Caller: re-gather fresh ICE + re-offer to recover a failed relay path.
-  /// The callee answers it through the normal [_onOffer] path. A restart that
-  /// itself errors ends the call.
+  /// The callee answers it through the normal [_onOffer] path. A restart (or its
+  /// re-offer) that fails is NOT fatal: the next backoff attempt is scheduled,
+  /// and the episode's hard deadline / the restart budget end the call.
   Future<void> _attemptIceRestart(CallSession s) async {
     try {
       // ignore: avoid_print
@@ -1182,7 +1326,10 @@ class CallController extends ChangeNotifier {
     } catch (e) {
       // ignore: avoid_print
       print('NANBCALL ICE restart failed on ${s.callId}: $e');
-      await _end(CallEndReason.failed);
+      final live = _session;
+      if (live != null && live.isLive && live.callId == s.callId) {
+        _scheduleIceRestart(live);
+      }
     }
   }
 
@@ -1225,6 +1372,9 @@ class CallController extends ChangeNotifier {
     _outgoingRingTimer = null;
     _iceRecoveryTimer?.cancel();
     _iceRecoveryTimer = null;
+    _iceRestartTimer?.cancel();
+    _iceRestartTimer = null;
+    _iceRestartPending = false;
     _mediaDropTimer?.cancel();
     _mediaDropTimer = null;
     _connectTimer?.cancel();
@@ -1263,6 +1413,7 @@ class CallController extends ChangeNotifier {
     _pushRingTimer?.cancel();
     _outgoingRingTimer?.cancel();
     _iceRecoveryTimer?.cancel();
+    _iceRestartTimer?.cancel();
     _mediaDropTimer?.cancel();
     _connectTimer?.cancel();
     _connectRetryTimer?.cancel();

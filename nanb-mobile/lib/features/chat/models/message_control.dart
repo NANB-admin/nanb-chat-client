@@ -43,7 +43,7 @@ enum RequestDecision { accepted, rejected }
 ///     "took a screenshot" system line (the real protection on iOS, which
 ///     can't block a still capture). Carries no payload.
 class MessageControl {
-  const MessageControl.unsend(this.targetEnvelopeId)
+  const MessageControl.unsend(this.targetEnvelopeId, {this.targetCid})
       : receiptKind = null,
         receiptIds = const [],
         decision = null,
@@ -81,7 +81,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   const MessageControl.requestDecision(RequestDecision this.decision)
       : targetEnvelopeId = '',
@@ -101,7 +102,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   const MessageControl.privacy({
     required bool screenshots,
@@ -124,7 +126,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// A no-op control whose only job is to carry a re-establishment Welcome:
   /// when two devices end up with divergent MLS groups for a 1:1 (split
@@ -151,7 +154,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// Sealed-sender Phase 2: shares THIS account's unidentified-access key (UAK)
   /// with a contact over the E2EE channel, so the contact can deposit sealed
@@ -175,7 +179,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// An emoji [reactionEmoji] reaction on the message named by
   /// [targetEnvelopeId]. [reactionRemove] true clears the reactor's reaction;
@@ -183,6 +188,7 @@ class MessageControl {
   /// reactor's own devices like any other control.
   const MessageControl.reaction({
     required this.targetEnvelopeId,
+    this.targetCid,
     required String emoji,
     bool remove = false,
   })  : receiptKind = null,
@@ -211,6 +217,7 @@ class MessageControl {
   /// may set or clear it. On remove, [targetEnvelopeId] is the id being cleared.
   const MessageControl.pin({
     required this.targetEnvelopeId,
+    this.targetCid,
     bool remove = false,
   })  : receiptKind = null,
         receiptIds = const [],
@@ -256,7 +263,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// Attaches a link-preview card to the message named by [targetEnvelopeId].
   /// Sent by the message's AUTHOR after the message itself, once the preview has
@@ -264,6 +272,7 @@ class MessageControl {
   /// contacts the linked site. Fans to the peer + self-syncs like a reaction.
   const MessageControl.linkPreview({
     required this.targetEnvelopeId,
+    this.targetCid,
     required LinkPreview preview,
   })  : receiptKind = null,
         receiptIds = const [],
@@ -288,6 +297,7 @@ class MessageControl {
   /// [text]. Sent by the message's AUTHOR; fans to the peer + self-syncs.
   const MessageControl.edit({
     required this.targetEnvelopeId,
+    this.targetCid,
     required String text,
   })  : receiptKind = null,
         receiptIds = const [],
@@ -329,12 +339,13 @@ class MessageControl {
         groupAvatarJson = avatarJson,
         groupAvatarRemove = remove,
         syncKind = null,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// "Delete for me" self-sync: tells THIS account's other devices to drop the
   /// message named by [targetEnvelopeId]. Sent to own devices only (never the
   /// peer / group), honored only from an own device, and never re-broadcast.
-  const MessageControl.deleteForMe(this.targetEnvelopeId)
+  const MessageControl.deleteForMe(this.targetEnvelopeId, {this.targetCid})
       : receiptKind = null,
         receiptIds = const [],
         decision = null,
@@ -376,7 +387,32 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = SyncControlKind.groupDeleted,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
+
+  /// The sender's account left the group. It speaks only for the account of the
+  /// device that MLS authenticates as the sender.
+  const MessageControl.groupLeave()
+      : targetEnvelopeId = '',
+        receiptKind = null,
+        receiptIds = const [],
+        decision = null,
+        privacyScreenshots = null,
+        privacyForwarding = null,
+        isReestablish = false,
+        accessKey = const [],
+        reactionEmoji = null,
+        reactionRemove = false,
+        isPinControl = false,
+        pinRemove = false,
+        isScreenshotControl = false,
+        linkPreview = null,
+        editedText = null,
+        groupAvatarJson = null,
+        groupAvatarRemove = false,
+        syncKind = SyncControlKind.groupLeave,
+        stateUpdate = null,
+        targetCid = null;
 
   /// A 1:1 was deleted on one of this account's devices: the others delete it
   /// too. Own devices only; honored only from an own device; never re-broadcast.
@@ -399,7 +435,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = SyncControlKind.conversationDeleted,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// The sender is deleting their account: the recipient deletes the 1:1 with
   /// them. Sent to every peer device; honored only from the chat's peer.
@@ -422,7 +459,8 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = SyncControlKind.accountDeleted,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
 
   /// A view-once message was opened. [clientMsgId] is the sender's id for it,
   /// the one id every device's copy shares.
@@ -445,7 +483,32 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = SyncControlKind.viewOnceOpened,
-        stateUpdate = null;
+        stateUpdate = null,
+        targetCid = null;
+
+  /// One of this account's devices asks its OTHER devices to replay [a chat's]
+  /// history to it. Own devices only; honored only from an own device.
+  const MessageControl.historyRequest()
+      : targetEnvelopeId = '',
+        receiptKind = null,
+        receiptIds = const [],
+        decision = null,
+        privacyScreenshots = null,
+        privacyForwarding = null,
+        isReestablish = false,
+        accessKey = const [],
+        reactionEmoji = null,
+        reactionRemove = false,
+        isPinControl = false,
+        pinRemove = false,
+        isScreenshotControl = false,
+        linkPreview = null,
+        editedText = null,
+        groupAvatarJson = null,
+        groupAvatarRemove = false,
+        syncKind = SyncControlKind.historyRequest,
+        stateUpdate = null,
+        targetCid = null;
 
   /// Self-sync of per-chat state (mute, pin, archive, timer, block, verified,
   /// background, read position, clear watermark): a sparse map of changed
@@ -469,11 +532,16 @@ class MessageControl {
         groupAvatarJson = null,
         groupAvatarRemove = false,
         syncKind = null,
-        stateUpdate = update;
+        stateUpdate = update,
+        targetCid = null;
 
   /// The `envelope_id` of the message the control targets (unsend + reaction +
   /// pin).
   final String targetEnvelopeId;
+
+  /// The same message's client message id, identical on every device (unlike
+  /// the envelope id). Null from older versions and for messages without one.
+  final String? targetCid;
 
   /// Non-null when this is a receipt control.
   final ReceiptKind? receiptKind;
@@ -538,7 +606,9 @@ class MessageControl {
   bool get isDeleteForMe => syncKind == SyncControlKind.deleteForMe;
   bool get isAccountDeleted => syncKind == SyncControlKind.accountDeleted;
   bool get isViewOnceOpened => syncKind == SyncControlKind.viewOnceOpened;
+  bool get isHistoryRequest => syncKind == SyncControlKind.historyRequest;
   bool get isGroupDeleted => syncKind == SyncControlKind.groupDeleted;
+  bool get isGroupLeave => syncKind == SyncControlKind.groupLeave;
   bool get isGroupAvatar => groupAvatarJson != null || groupAvatarRemove;
   bool get isEdit => editedText != null;
   bool get isReceipt => receiptKind != null;
@@ -584,6 +654,7 @@ class MessageControl {
       return jsonEncode({
         '_control': 'reaction',
         'target': targetEnvelopeId,
+        if (targetCid != null) 'cid': targetCid,
         'emoji': reactionEmoji,
         if (reactionRemove) 'remove': true,
       });
@@ -592,6 +663,7 @@ class MessageControl {
       return jsonEncode({
         '_control': 'pin',
         'target': targetEnvelopeId,
+        if (targetCid != null) 'cid': targetCid,
         if (pinRemove) 'remove': true,
       });
     }
@@ -608,6 +680,7 @@ class MessageControl {
       return jsonEncode({
         '_control': 'edit',
         'target': targetEnvelopeId,
+        if (targetCid != null) 'cid': targetCid,
         'text': editedText,
       });
     }
@@ -615,6 +688,7 @@ class MessageControl {
       return jsonEncode({
         '_control': 'link_preview',
         'target': targetEnvelopeId,
+        if (targetCid != null) 'cid': targetCid,
         'preview': linkPreview!.toJson(),
       });
     }
@@ -622,16 +696,23 @@ class MessageControl {
       return jsonEncode({
         '_control': 'delete_for_me',
         'target': targetEnvelopeId,
+        if (targetCid != null) 'cid': targetCid,
       });
     }
     if (isGroupDeleted) {
       return jsonEncode({'_control': 'group_deleted'});
+    }
+    if (isGroupLeave) {
+      return jsonEncode({'_control': 'group_leave'});
     }
     if (isConversationDeleted) {
       return jsonEncode({'_control': 'conversation_deleted'});
     }
     if (isAccountDeleted) {
       return jsonEncode({'_control': 'account_deleted'});
+    }
+    if (isHistoryRequest) {
+      return jsonEncode({'_control': 'history_request'});
     }
     if (isViewOnceOpened) {
       return jsonEncode({'_control': 'view_once_opened', 'cid': targetEnvelopeId});
@@ -645,6 +726,7 @@ class MessageControl {
     return jsonEncode({
       '_control': 'unsend',
       'target': targetEnvelopeId,
+      if (targetCid != null) 'cid': targetCid,
     });
   }
 
@@ -659,11 +741,16 @@ class MessageControl {
       return null;
     }
     if (raw is! Map) return null;
+    String? cidOf(Map<Object?, Object?> map) {
+      final cid = map['cid'];
+      return cid is String && cid.isNotEmpty ? cid : null;
+    }
+
     switch (raw['_control']) {
       case 'unsend':
         final target = raw['target'];
         if (target is! String || target.isEmpty) return null;
-        return MessageControl.unsend(target);
+        return MessageControl.unsend(target, targetCid: cidOf(raw));
       case 'receipt':
         final kindStr = raw['kind'];
         final ids = raw['ids'];
@@ -708,6 +795,7 @@ class MessageControl {
         if (emoji is! String || emoji.isEmpty) return null;
         return MessageControl.reaction(
           targetEnvelopeId: target,
+          targetCid: cidOf(raw),
           emoji: emoji,
           remove: raw['remove'] == true,
         );
@@ -717,7 +805,8 @@ class MessageControl {
         final remove = raw['remove'] == true;
         // A set must name a message; a clear may carry an empty target.
         if (target.isEmpty && !remove) return null;
-        return MessageControl.pin(targetEnvelopeId: target, remove: remove);
+        return MessageControl.pin(
+            targetEnvelopeId: target, targetCid: cidOf(raw), remove: remove);
       case 'screenshot':
         return const MessageControl.screenshot();
       case 'edit':
@@ -725,7 +814,8 @@ class MessageControl {
         final text = raw['text'];
         if (target is! String || target.isEmpty) return null;
         if (text is! String || text.trim().isEmpty) return null;
-        return MessageControl.edit(targetEnvelopeId: target, text: text);
+        return MessageControl.edit(
+            targetEnvelopeId: target, targetCid: cidOf(raw), text: text);
       case 'group_avatar':
         if (raw['remove'] == true) {
           return const MessageControl.groupAvatar(remove: true);
@@ -739,17 +829,23 @@ class MessageControl {
         final preview = LinkPreview.fromJson(raw['preview']);
         if (preview == null) return null;
         return MessageControl.linkPreview(
-            targetEnvelopeId: target, preview: preview);
+            targetEnvelopeId: target,
+            targetCid: cidOf(raw),
+            preview: preview);
       case 'delete_for_me':
         final target = raw['target'];
         if (target is! String || target.isEmpty) return null;
-        return MessageControl.deleteForMe(target);
+        return MessageControl.deleteForMe(target, targetCid: cidOf(raw));
       case 'group_deleted':
         return const MessageControl.groupDeleted();
+      case 'group_leave':
+        return const MessageControl.groupLeave();
       case 'conversation_deleted':
         return const MessageControl.conversationDeleted();
       case 'account_deleted':
         return const MessageControl.accountDeleted();
+      case 'history_request':
+        return const MessageControl.historyRequest();
       case 'view_once_opened':
         final cid = raw['cid'];
         if (cid is! String || cid.isEmpty) return null;

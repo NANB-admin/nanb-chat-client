@@ -450,6 +450,87 @@ void main() {
       await expectLater(rig.resender.resendNow(_convoId), completes);
     });
 
+    group('with several other devices', () {
+      const twoDevices = [
+        (accountId: 'acc-bob', deviceId: 'dev-bob'),
+        (accountId: 'acc-me', deviceId: 'dev-me-2'),
+      ];
+
+      test('a group change re-sends a recent message the peer already read',
+          () async {
+        // A read receipt from the peer's phone says nothing about our own
+        // other device, which may be the one that lost it in the rebuild.
+        final rig = _Rig([
+          _mine('a',
+              status: MessageDeliveryStatus.read,
+              serverTs: _now.subtract(const Duration(minutes: 5))),
+        ]);
+        rig.recipients = twoDevices;
+
+        await rig.resender.resendNow(_convoId);
+
+        expect(rig.host.submitted.map((p) => p.recipientDeviceId),
+            ['dev-bob', 'dev-me-2']);
+      });
+
+      test('a group change leaves a confirmed message older than an hour',
+          () async {
+        final rig = _Rig([
+          _mine('a',
+              status: MessageDeliveryStatus.read,
+              serverTs: _now.subtract(const Duration(hours: 2))),
+        ]);
+        rig.recipients = twoDevices;
+
+        await rig.resender.resendNow(_convoId);
+
+        expect(rig.host.submitted, isEmpty);
+      });
+
+      test('a sweep still skips a recent confirmed message', () async {
+        // Only a group change is evidence that copies were lost.
+        final rig = _Rig([
+          _mine('a',
+              status: MessageDeliveryStatus.read,
+              serverTs: _now.subtract(const Duration(minutes: 5))),
+        ]);
+        rig.recipients = twoDevices;
+
+        await rig.resender.sweep();
+
+        expect(rig.host.submitted, isEmpty);
+      });
+
+      test('a recent confirmed message still gives up after eight attempts',
+          () async {
+        final rig = _Rig([
+          _mine('a',
+              status: MessageDeliveryStatus.read,
+              serverTs: _now.subtract(const Duration(minutes: 5))),
+        ]);
+        rig.recipients = twoDevices;
+
+        for (var i = 0; i < 10; i++) {
+          await rig.resender.resendNow(_convoId);
+        }
+
+        expect(rig.host.submitted, hasLength(16));
+      });
+    });
+
+    test('with one other device a group change skips a read message',
+        () async {
+      final rig = _Rig([
+        _mine('a',
+            status: MessageDeliveryStatus.read,
+            serverTs: _now.subtract(const Duration(minutes: 5))),
+      ]);
+
+      await rig.resender.resendNow(_convoId);
+
+      expect(rig.host.submitted, isEmpty);
+    });
+
     test('a group change triggers a resend after the settle delay', () async {
       final rig = _Rig([_mine('a')]);
 

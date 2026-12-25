@@ -8,6 +8,7 @@ import '../models/jwt_session.dart';
 import 'connection_log.dart';
 import 'connection_state.dart';
 import 'jwt_expiry.dart';
+import 'resume_probe_policy.dart';
 import 'ws_client.dart';
 import 'ws_connection_event.dart';
 
@@ -32,6 +33,7 @@ class WsReconnectSupervisor extends ChangeNotifier {
     Future<void> Function(Duration)? delay,
     Future<void> Function()? onRepeatedFailure,
     Future<void> Function()? onResumeTransportUnconfirmed,
+    bool Function()? resumeProbeSkipAllowed,
     int repeatedFailureThreshold = 3,
   })  : _ws = wsClient,
         _loadSession = sessionLoader,
@@ -40,6 +42,7 @@ class WsReconnectSupervisor extends ChangeNotifier {
         _delay = delay ?? Future<void>.delayed,
         _onRepeatedFailure = onRepeatedFailure,
         _onResumeTransportUnconfirmed = onResumeTransportUnconfirmed,
+        _resumeProbeSkipAllowed = resumeProbeSkipAllowed,
         _repeatedFailureThreshold = repeatedFailureThreshold;
 
   final WsClient _ws;
@@ -63,6 +66,10 @@ class WsReconnectSupervisor extends ChangeNotifier {
   /// socket is still alive never fires this, so it doesn't pay a Tor
   /// re-bootstrap (several seconds) on every foreground.
   final Future<void> Function()? _onResumeTransportUnconfirmed;
+
+  /// Whether a long background may skip the resume probe (see
+  /// [ResumeProbePolicy.planFor]). Null means always allowed.
+  final bool Function()? _resumeProbeSkipAllowed;
   final int _repeatedFailureThreshold;
 
   ConnectionState _state = ConnectionState.connecting;
@@ -143,13 +150,20 @@ class WsReconnectSupervisor extends ChangeNotifier {
   /// socket is kept (no user-visible reconnect); only a genuinely dead one is
   /// dropped + reconnected. Supersedes a blunt time-based [forceReconnect] on
   /// resume. When not `connected`, behaves like [onAppResumed].
-  Future<void> verifyConnectionOrReconnect() async {
+  ///
+  /// [backgroundedFor] feeds [ResumeProbePolicy]: after a long background the
+  /// probe is skipped (the socket is presumed dead and we reconnect at once);
+  /// otherwise the probe is capped at a couple of seconds.
+  Future<void> verifyConnectionOrReconnect({Duration? backgroundedFor}) async {
     if (!_started) return;
     switch (_state) {
       case ConnectionState.connected:
-        final alive = await _ws.probe();
+        final plan = ResumeProbePolicy.planFor(backgroundedFor,
+            skipAllowed: _resumeProbeSkipAllowed?.call() ?? true);
+        final alive = plan.skip ? false : await _ws.probe(timeout: plan.timeout!);
         // ignore: avoid_print
         print('NANBNET resume verify: socket alive=$alive '
+            '${plan.skip ? "(probe skipped after long background) " : ""}'
             '(${alive ? "kept — no reconnect" : "dead — reconnecting"})');
         // Re-check after the await: a real disconnect may have landed meanwhile
         // (it drives its own reconnect), so only force one if still connected.

@@ -13,13 +13,13 @@ class AppPreferences {
   const AppPreferences({
     this.themeMode = AppThemeMode.system,
     this.textSize = TextSize.medium,
-    this.notificationsEnabled = true,
     this.disappearingDefault = DisappearingDefault.oneWeek,
     this.biometricUnlock = false,
     this.passcodeEnabled = false,
     this.blockScreenshots = false,
     this.blockForwarding = false,
     this.sendReadReceipts = true,
+    this.sendTypingIndicators = true,
     this.serverUrl = 'https://nanb.link',
     this.useTor = false,
     this.torOnionUrl = '',
@@ -30,7 +30,7 @@ class AppPreferences {
     this.pushOverFcmEnabled = false,
     this.pushPromptSeen = false,
     this.linkPreviewMode = LinkPreviewMode.viaTor,
-    this.chatBackground = ChatBackground.nanb,
+    this.chatBackground = ChatBackground.dots,
     this.chatBackgroundPath = '',
   });
 
@@ -40,7 +40,6 @@ class AppPreferences {
   /// `MediaQuery.textScaler` override at the app root.
   final TextSize textSize;
 
-  final bool notificationsEnabled;
   final DisappearingDefault disappearingDefault;
 
   /// When true, the app prompts the device biometric / credential on open.
@@ -65,6 +64,13 @@ class AppPreferences {
   /// a 1:1 conversation. Turn off to stop telling contacts you've read their
   /// messages. Delivered receipts are unaffected.
   final bool sendReadReceipts;
+
+  /// When true (default), contacts in a 1:1 see "typing…" while you type. The
+  /// signal is relayed by the server OUTSIDE the end-to-end encryption (it sees
+  /// who is typing to whom, and when), so turn this off to stop sending it.
+  /// You also stop seeing the other person's indicator only if THEY turn theirs
+  /// off — this switch controls what you send.
+  final bool sendTypingIndicators;
 
   /// `nanb-server` base URL the app talks to. Defaults to production —
   /// point at `http://10.0.2.2:8080` (emulator host loopback) for local dev.
@@ -138,13 +144,13 @@ class AppPreferences {
   AppPreferences copyWith({
     AppThemeMode? themeMode,
     TextSize? textSize,
-    bool? notificationsEnabled,
     DisappearingDefault? disappearingDefault,
     bool? biometricUnlock,
     bool? passcodeEnabled,
     bool? blockScreenshots,
     bool? blockForwarding,
     bool? sendReadReceipts,
+    bool? sendTypingIndicators,
     String? serverUrl,
     bool? useTor,
     String? torOnionUrl,
@@ -161,13 +167,13 @@ class AppPreferences {
     return AppPreferences(
       themeMode: themeMode ?? this.themeMode,
       textSize: textSize ?? this.textSize,
-      notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       disappearingDefault: disappearingDefault ?? this.disappearingDefault,
       biometricUnlock: biometricUnlock ?? this.biometricUnlock,
       passcodeEnabled: passcodeEnabled ?? this.passcodeEnabled,
       blockScreenshots: blockScreenshots ?? this.blockScreenshots,
       blockForwarding: blockForwarding ?? this.blockForwarding,
       sendReadReceipts: sendReadReceipts ?? this.sendReadReceipts,
+      sendTypingIndicators: sendTypingIndicators ?? this.sendTypingIndicators,
       serverUrl: serverUrl ?? this.serverUrl,
       useTor: useTor ?? this.useTor,
       torOnionUrl: torOnionUrl ?? this.torOnionUrl,
@@ -189,13 +195,13 @@ class AppPreferences {
       other is AppPreferences &&
           themeMode == other.themeMode &&
           textSize == other.textSize &&
-          notificationsEnabled == other.notificationsEnabled &&
           disappearingDefault == other.disappearingDefault &&
           biometricUnlock == other.biometricUnlock &&
           passcodeEnabled == other.passcodeEnabled &&
           blockScreenshots == other.blockScreenshots &&
           blockForwarding == other.blockForwarding &&
           sendReadReceipts == other.sendReadReceipts &&
+          sendTypingIndicators == other.sendTypingIndicators &&
           serverUrl == other.serverUrl &&
           useTor == other.useTor &&
           torOnionUrl == other.torOnionUrl &&
@@ -213,13 +219,13 @@ class AppPreferences {
   int get hashCode => Object.hashAll([
         themeMode,
         textSize,
-        notificationsEnabled,
         disappearingDefault,
         biometricUnlock,
         passcodeEnabled,
         blockScreenshots,
         blockForwarding,
         sendReadReceipts,
+        sendTypingIndicators,
         serverUrl,
         useTor,
         torOnionUrl,

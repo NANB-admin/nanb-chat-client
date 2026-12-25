@@ -13,6 +13,7 @@ import 'package:nanb_chat/features/calls/models/call_signal.dart';
 /// the production seam small — the channel really is just a message pipe.
 class _FakeVoipChannel extends VoipPushChannel {
   final _incoming = StreamController<Map<String, String>>.broadcast();
+  final _cancels = StreamController<Map<String, String>>.broadcast();
   final _answers = StreamController<void>.broadcast();
   final _ends = StreamController<void>.broadcast();
 
@@ -22,6 +23,8 @@ class _FakeVoipChannel extends VoipPushChannel {
 
   @override
   Stream<Map<String, String>> get incomingCalls => _incoming.stream;
+  @override
+  Stream<Map<String, String>> get cancels => _cancels.stream;
   @override
   Stream<void> get answers => _answers.stream;
   @override
@@ -37,6 +40,7 @@ class _FakeVoipChannel extends VoipPushChannel {
   Future<void> endCall() async => endCalls++;
 
   void pushIncoming(Map<String, String> payload) => _incoming.add(payload);
+  void pushCancel(Map<String, String> payload) => _cancels.add(payload);
   void tapAnswer() => _answers.add(null);
   void tapEnd() => _ends.add(null);
 
@@ -186,6 +190,56 @@ void main() {
 
     expect(controller.current, isNull);
     expect(channel.endCalls, 1);
+  });
+
+  group('a stop-ringing VoIP push', () {
+    test('ends the ringing call and takes the system call UI down', () async {
+      channel.pushIncoming({'event': 'incomingCall', 'sealed_payload': 'x'});
+      await channel.settle();
+      expect(controller.current!.status, CallStatus.incomingRinging);
+      final endsBefore = channel.endCalls;
+
+      channel.pushCancel({'event': 'callCancelled', 'sealed_payload': 'y'});
+      await channel.settle();
+      await channel.settle();
+
+      expect(controller.current!.status, CallStatus.ended);
+      expect(controller.current!.endReason, CallEndReason.answeredElsewhere);
+      expect(channel.endCalls, greaterThan(endsBefore));
+    });
+
+    test('never hangs up a call that was already answered here', () async {
+      channel.pushIncoming({'event': 'incomingCall', 'sealed_payload': 'x'});
+      await channel.settle();
+      channel.tapAnswer();
+      await channel.settle();
+      expect(controller.current!.status, CallStatus.connecting);
+
+      channel.pushCancel({'event': 'callCancelled', 'sealed_payload': 'y'});
+      await channel.settle();
+      await channel.settle();
+
+      expect(controller.current!.status, CallStatus.connecting);
+    });
+
+    test('is ignored when no call is ringing', () async {
+      channel.pushCancel({'event': 'callCancelled', 'sealed_payload': 'y'});
+      await channel.settle();
+
+      expect(controller.current, isNull);
+      expect(channel.endCalls, 0);
+    });
+
+    test('is ignored when the conversation cannot be resolved', () async {
+      channel.pushIncoming({'event': 'incomingCall', 'sealed_payload': 'x'});
+      await channel.settle();
+      resolved = null;
+
+      channel.pushCancel({'event': 'callCancelled'});
+      await channel.settle();
+
+      expect(controller.current!.status, CallStatus.incomingRinging);
+    });
   });
 
   test('answering on the system UI accepts the call', () async {

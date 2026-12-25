@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nanb_chat/app/design_tokens.dart';
 import 'package:nanb_chat/core/secure_storage/secure_storage.dart';
 import 'package:nanb_chat/features/chat/widgets/chat_background_view.dart';
 import 'package:nanb_chat/features/chat/widgets/chat_pattern_painter.dart';
 import 'package:nanb_chat/features/settings/app_preferences_notifier.dart';
 import 'package:nanb_chat/features/settings/app_preferences_repository.dart';
 import 'package:nanb_chat/features/settings/models/chat_background.dart';
+import 'package:nanb_chat/features/settings/models/chat_pattern.dart';
 import 'package:nanb_chat/features/settings/widgets/chat_background_picker.dart';
 
 class _MemoryStorage implements SecureStorage {
@@ -26,8 +28,8 @@ void main() {
       expect(ChatBackground.fromName('ocean'), ChatBackground.ocean);
     });
 
-    test('fromName falls back to the NANb default for an unknown name', () {
-      expect(ChatBackground.fromName('nope'), ChatBackground.nanb);
+    test('fromName falls back to the dots default for an unknown name', () {
+      expect(ChatBackground.fromName('nope'), ChatBackground.dots);
     });
 
     test('fromName still parses the plain option', () {
@@ -66,6 +68,16 @@ void main() {
       }
     });
 
+    test('the dots wallpaper runs from the page colour to the wallpaper end',
+        () {
+      expect(ChatBackground.dots.colors(dark: true),
+          [DesignTokens.dark.bg, DesignTokens.dark.wallpaperEnd]);
+    });
+
+    test('the dots wallpaper has the micro dot pattern', () {
+      expect(ChatBackground.dots.pattern, ChatPattern.microDots);
+    });
+
     test('none and custom have no preset gradient', () {
       expect(ChatBackground.none.colors(dark: false), isNull);
       expect(ChatBackground.custom.colors(dark: false), isNull);
@@ -81,10 +93,10 @@ void main() {
       notifier = AppPreferencesNotifier(AppPreferencesRepository(storage));
     });
 
-    test('defaults to the NANb pattern', () async {
+    test('defaults to the dots wallpaper', () async {
       await notifier.load();
 
-      expect(notifier.value.chatBackground, ChatBackground.nanb);
+      expect(notifier.value.chatBackground, ChatBackground.dots);
     });
 
     test('a chosen preset survives a reload', () async {
@@ -147,7 +159,7 @@ void main() {
       expect(find.text('hi'), findsOneWidget);
     });
 
-    testWidgets('paints the NANb pattern for the default background',
+    testWidgets('paints the NANb pattern for the NANb background',
         (tester) async {
       await tester.pumpWidget(
         const MaterialApp(

@@ -18,6 +18,16 @@ class _FakeDb implements AppDatabase {
       stored[envelopeId];
 
   @override
+  Future<List<ChatMessage>> messagesByClientId(
+          String conversationId, String clientMsgId) async =>
+      [
+        for (final m in stored.values)
+          if (m.conversationId == conversationId &&
+              m.clientMsgId == clientMsgId)
+            m,
+      ];
+
+  @override
   Future<void> upsertMessages(
       String conversationId, List<ChatMessage> messages) async {
     for (final m in messages) {
@@ -82,8 +92,10 @@ ChatMessage _msg({
   Duration age = const Duration(minutes: 1),
   String? outboxId,
   LinkPreview? preview,
+  String? cid,
 }) =>
     ChatMessage(
+      clientMsgId: cid,
       envelopeId: id,
       conversationId: _convoId,
       senderDeviceId: sender,
@@ -278,6 +290,49 @@ void main() {
       await apply(host, 'dev-me-2', target: 'nope');
 
       expect(host.convo!.messages.single.body, 'hello');
+    });
+  });
+
+  group('MessageEditService across devices', () {
+    Future<void> applyFromBob(_FakeHost host) =>
+        MessageEditService(host).applyInbound(
+          conversationId: _convoId,
+          control: const MessageControl.edit(
+            targetEnvelopeId: 'their-copy',
+            targetCid: 'cid-1',
+            text: 'edited',
+          ),
+          senderDeviceId: 'dev-bob',
+          myDeviceId: 'dev-me',
+        );
+
+    final received = _msg(mine: false, sender: 'dev-bob', cid: 'cid-1');
+
+    test('edits a message we hold under a different envelope id', () async {
+      final host = _FakeHost(_convoWith([received]));
+
+      await applyFromBob(host);
+
+      expect(host.convo!.messages.single.body, 'edited');
+    });
+
+    test('edits a stored message outside the loaded window', () async {
+      final host = _FakeHost(_convoWith([]));
+      host.db.stored['env-1'] = received;
+
+      await applyFromBob(host);
+
+      expect(host.db.stored['env-1']!.body, 'edited');
+    });
+
+    test('names the client message id when sharing an edit', () async {
+      final target = _msg(cid: 'cid-1');
+      final host = _FakeHost(_convoWith([target]));
+
+      await _edit(host, target, 'hello there');
+
+      expect(MessageControl.tryDecode(host.sentControls.single)!.targetCid,
+          'cid-1');
     });
   });
 }

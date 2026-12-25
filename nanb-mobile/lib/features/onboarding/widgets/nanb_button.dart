@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import '../../../app/inter_style.dart';
 
 enum NanbButtonKind { primary, secondary, ghost, danger }
 
@@ -72,7 +72,7 @@ class NanbButton extends StatelessWidget {
         ],
         Text(
           label.toUpperCase(),
-          style: monoStyle(
+          style: interStyle(
             fontSize: 13,
             color: fg,
             fontWeight: FontWeight.w500,

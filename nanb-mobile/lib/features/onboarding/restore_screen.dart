@@ -3,12 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
 import '../../core/models/api_error.dart';
 import 'recovery_phrase.dart';
 import 'restore_notifier.dart';
+import 'widgets/restore_devices_choice.dart';
 import 'widgets/nanb_button.dart';
 import 'widgets/onb_shell.dart';
 
@@ -27,6 +29,10 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
   final _input = TextEditingController();
   String? _error;
   bool _busy = false;
+
+  /// Add this phone beside the account's other devices (so one of them can
+  /// send over the chat history) instead of revoking them.
+  bool _keepOtherDevices = true;
 
   List<String> _typedWords() {
     return _input.text
@@ -63,9 +69,30 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
       _error = null;
     });
     try {
+      // Signing back in to the account this device signed out of: resume its
+      // kept session instead of restoring. A restore mints a NEW device and
+      // starts from an empty history — every chat and sticker the kept session
+      // still has on disk would be lost for nothing.
+      final conversations = ref.read(conversationsProvider);
+      if (await ref
+          .read(keptSessionMatcherProvider)
+          .matchesKeptSession(username: username, phrase: phrase)) {
+        try {
+          await conversations.resumeAfterSignOut();
+        } catch (_) {
+          // Best-effort, as on the welcome screen: the gate is cleared and the
+          // chat list keeps its cached conversations while it retries.
+        }
+        if (mounted) context.go(Routes.chatList);
+        return;
+      }
       await ref
           .read(restoreNotifierProvider)
-          .restoreFromPhrase(username: username, phrase: phrase);
+          .restoreFromPhrase(
+            username: username,
+            phrase: phrase,
+            keepOtherDevices: _keepOtherDevices,
+          );
       if (!mounted) return;
       // Restoring establishes a new session — drop the signed-out gates before
       // navigating (see ConversationsNotifier.clearSignedOutForNewSession).
@@ -148,13 +175,18 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
                     const SizedBox(height: 8),
                     Text(
                       '${words.length} words',
-                      style: monoStyle(
+                      style: interStyle(
                         fontSize: 10.5,
                         color: t.textMuted,
                         letterSpacing: 0.3,
                       ),
                     ),
                     const SizedBox(height: 16),
+                    RestoreDevicesChoice(
+                      keepOtherDevices: _keepOtherDevices,
+                      onChanged: (v) => setState(() => _keepOtherDevices = v),
+                    ),
+                    const SizedBox(height: 12),
                     _NoteCard(t: t),
                     if (_error != null) ...[
                       const SizedBox(height: 12),
@@ -170,7 +202,7 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
                         ),
                         child: Text(
                           _error!,
-                          style: monoStyle(
+                          style: interStyle(
                             fontSize: 11,
                             color: t.danger,
                           ).copyWith(height: 1.5),
@@ -211,7 +243,7 @@ class _UsernameInput extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
-          Text('@', style: monoStyle(fontSize: 14, color: t.textMuted)),
+          Text('@', style: interStyle(fontSize: 14, color: t.textMuted)),
           const SizedBox(width: 4),
           Expanded(
             child: TextField(
@@ -223,7 +255,7 @@ class _UsernameInput extends StatelessWidget {
                 contentPadding: EdgeInsets.symmetric(vertical: 12),
                 hintText: 'username',
               ),
-              style: monoStyle(fontSize: 14, color: t.text),
+              style: interStyle(fontSize: 14, color: t.text),
             ),
           ),
         ],
@@ -364,16 +396,13 @@ class _NoteCard extends StatelessWidget {
           children: [
             const TextSpan(
               text:
-                  'Restoring will recover your username and ability to receive new messages. It will ',
+                  'Restoring recovers your username and ability to receive new messages. Old messages, media and group memberships live only on your devices, never on our server — so they can only come back from a device that is still signed in (choose "Keep my other devices"). Otherwise they ',
             ),
             TextSpan(
-              text: 'not',
+              text: 'cannot',
               style: TextStyle(color: t.text, fontStyle: FontStyle.italic),
             ),
-            const TextSpan(
-              text:
-                  ' recover old messages, media, or group memberships — those live only on your previous devices.',
-            ),
+            const TextSpan(text: ' be recovered.'),
           ],
         ),
       ),

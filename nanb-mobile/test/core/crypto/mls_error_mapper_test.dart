@@ -13,6 +13,16 @@ void main() {
         isA<MlsDecryptException>());
   });
 
+  test('mls_duplicate_message maps to MlsDuplicateMessageException', () {
+    expect(MlsErrorMapper.fromCode('mls_duplicate_message', 'x'),
+        isA<MlsDuplicateMessageException>());
+  });
+
+  test('mls_buffered_future maps to MlsBufferedFutureException', () {
+    expect(MlsErrorMapper.fromCode('mls_buffered_future', 'x'),
+        isA<MlsBufferedFutureException>());
+  });
+
   test('mls_io maps to MlsIoException', () {
     expect(MlsErrorMapper.fromCode('mls_io', 'x'), isA<MlsIoException>());
   });

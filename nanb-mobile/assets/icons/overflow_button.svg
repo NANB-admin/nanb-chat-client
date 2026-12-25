@@ -1,0 +1,15 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="44" height="44" viewBox="0 0 44 44" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="heroicons-outline/ellipsis-horizontal-circle">
+<path id="Vector" d="M22 38.5C31.1127 38.5 38.5 31.1127 38.5 22C38.5 12.8873 31.1127 5.5 22 5.5C12.8873 5.5 5.5 12.8873 5.5 22C5.5 31.1127 12.8873 38.5 22 38.5Z" fill="#222222" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round" stroke="url(#paint0_linear_0_185)" stroke-opacity="0.5"/>
+<path id="Vector_2" d="M15.675 21.5875C15.675 21.9672 15.3672 22.275 14.9875 22.275C14.6078 22.275 14.3 21.9672 14.3 21.5875C14.3 21.2078 14.6078 20.9 14.9875 20.9C15.3672 20.9 15.675 21.2078 15.675 21.5875ZM15.675 21.5875H14.9875M22.55 21.5875C22.55 21.9672 22.2422 22.275 21.8625 22.275C21.4828 22.275 21.175 21.9672 21.175 21.5875C21.175 21.2078 21.4828 20.9 21.8625 20.9C22.2422 20.9 22.55 21.2078 22.55 21.5875ZM22.55 21.5875H21.8625M29.425 21.5875C29.425 21.9672 29.1172 22.275 28.7375 22.275C28.3578 22.275 28.05 21.9672 28.05 21.5875C28.05 21.2078 28.3578 20.9 28.7375 20.9C29.1172 20.9 29.425 21.2078 29.425 21.5875ZM29.425 21.5875H28.7375" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke="#F2F5F8"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_185" x1="22" y1="5.5" x2="22" y2="38.5" gradientUnits="userSpaceOnUse">
+<stop stop-color="#656565"/>
+<stop offset="0.245192" stop-color="#222222"/>
+<stop offset="0.495192" stop-color="#222222"/>
+<stop offset="0.754808" stop-color="#222222"/>
+<stop offset="1" stop-color="#656565"/>
+</linearGradient>
+</defs>
+</svg>

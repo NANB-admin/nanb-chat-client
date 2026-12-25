@@ -47,7 +47,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.byIcon(Icons.send));
+    await tester.tap(find.byTooltip('Send'));
     await tester.pump();
 
     expect(sent, 1);
@@ -68,13 +68,37 @@ void main() {
       ),
     );
 
-    expect(find.byIcon(Icons.send), findsNothing);
-    expect(find.byIcon(Icons.mic), findsOneWidget);
+    expect(find.byTooltip('Send'), findsNothing);
 
-    await tester.tap(find.byIcon(Icons.mic));
+    await tester.tap(find.byTooltip('Record voice message'));
     await tester.pump();
 
     expect(micced, 1);
+  });
+
+  testWidgets('the empty field hints "Message..."', (tester) async {
+    await pumpComposer(tester);
+
+    expect(find.text('Message...'), findsOneWidget);
+  });
+
+  testWidgets('tapping the plus button calls onAttach', (tester) async {
+    var attached = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatComposer(
+            controller: TextEditingController(),
+            onSend: () {},
+            onAttach: () => attached++,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('Attach'));
+
+    expect(attached, 1);
   });
 
   group('view once', () {

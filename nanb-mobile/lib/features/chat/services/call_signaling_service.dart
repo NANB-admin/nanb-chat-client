@@ -31,6 +31,17 @@ class CallSignalingService {
         (c.cryptoMode == CryptoMode.mls || c.peerX25519PubKey.isNotEmpty);
   }
 
+  /// True when [conversationId] is a group you may place/receive a (voice) call
+  /// in: an accepted, non-blocked group with at least one other member device.
+  bool isGroupCallable(String conversationId) {
+    final c = _host.conversation(conversationId);
+    return c != null &&
+        c.kind == ConversationKind.group &&
+        !c.pending &&
+        !c.blocked &&
+        c.members.any((m) => !m.isSelf);
+  }
+
   /// Encrypts + submits a call [signal] to the peer of [conversationId] over the
   /// SAME E2EE path as a chat control message — never rendered. The server
   /// relays only ciphertext and pushes if the peer is offline (so an invite can

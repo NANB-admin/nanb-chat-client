@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/core/crypto/conversation_crypto_state.dart';
 import 'package:nanb_chat/core/crypto/crypto_bridge.dart';
 import 'package:nanb_chat/core/models/account.dart';
+import 'package:nanb_chat/core/models/device.dart';
 import 'package:nanb_chat/core/models/jwt_session.dart';
 import 'package:nanb_chat/core/network/api_client.dart';
 import 'package:nanb_chat/core/push/push_kind.dart';
@@ -46,6 +47,10 @@ class _FakeApi implements ApiClient {
   int lookups = 0;
   Account? lookupResult;
   bool lookupThrows = false;
+  List<Device> ownDevices = const [];
+
+  @override
+  Future<List<Device>> listDevices() async => ownDevices;
 
   @override
   Future<Account> lookupAccount(String username) async {
@@ -217,7 +222,34 @@ Conversation _ratchetOneToOne() => const Conversation(
       unreadCount: 0,
     );
 
+Device _mine(String id) => Device(
+      deviceId: id,
+      accountId: 'acc-me',
+      devicePubKey: const [1],
+      x25519PubKey: const [2],
+    );
+
 void main() {
+  group('self-sync', () {
+    test('reaches every other device of this account', () async {
+      final rig = _Rig(_oneToOne());
+      rig.api.ownDevices = [_mine('dev-me'), _mine('web'), _mine('tablet')];
+
+      await rig.sender.sendSelfControl(_convoId, '{}');
+
+      expect(rig.submittedDevices, ['web', 'tablet']);
+    });
+
+    test('can be narrowed to one of those devices', () async {
+      final rig = _Rig(_oneToOne());
+      rig.api.ownDevices = [_mine('dev-me'), _mine('web'), _mine('tablet')];
+
+      await rig.sender.sendSelfControl(_convoId, '{}', toDeviceId: 'tablet');
+
+      expect(rig.submittedDevices, ['tablet']);
+    });
+  });
+
   group('multi-device migration of a ratchet 1:1', () {
     test('a migrated control is not sent again through the single-peer path',
         () async {
@@ -394,6 +426,22 @@ void main() {
       await rig.sender.sendControl(_groupId, '{}');
 
       expect(rig.submittedDevices, ['dev-me-2', 'dev-b', 'dev-c']);
+    });
+
+    test('a directed control goes to that one member device only', () async {
+      final rig = _Rig(_group(members));
+
+      await rig.sender.sendControl(_groupId, '{}', toDeviceId: 'dev-b');
+
+      expect(rig.submittedDevices, ['dev-b']);
+    });
+
+    test('a directed control never goes back to this device', () async {
+      final rig = _Rig(_group(members));
+
+      await rig.sender.sendControl(_groupId, '{}', toDeviceId: 'dev-me');
+
+      expect(rig.submittedDevices, isEmpty);
     });
 
     test("includes the sender's own other devices", () async {

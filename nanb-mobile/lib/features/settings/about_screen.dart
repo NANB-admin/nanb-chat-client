@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/design_tokens.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
+import 'app_version_label.dart';
 import 'open_source_notices.dart';
 import 'widgets/settings_scaffold.dart';
 
@@ -31,7 +31,7 @@ class AboutScreen extends StatelessWidget {
           Center(
             child: Text(
               'Chat',
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 28,
                 color: t.text,
                 letterSpacing: 2,
@@ -50,16 +50,13 @@ class AboutScreen extends StatelessWidget {
           const SettingsSectionHeader(label: 'Build'),
           SettingsCard(
             children: [
-              FutureBuilder<PackageInfo>(
-                future: PackageInfo.fromPlatform(),
-                builder: (context, snap) {
-                  final info = snap.data;
-                  return _Row(
-                    t: t,
-                    label: 'App version',
-                    value: info == null ? '' : 'v${info.version} (${info.buildNumber})',
-                  );
-                },
+              FutureBuilder<String>(
+                future: AppVersionLabel().load(),
+                builder: (context, snap) => _Row(
+                  t: t,
+                  label: 'App version',
+                  value: snap.data ?? '',
+                ),
               ),
               _Row(t: t, label: 'Domain', value: 'nanb.link', last: true),
             ],
@@ -210,7 +207,7 @@ class _Row extends StatelessWidget {
           Expanded(child: Text(label, style: TextStyle(fontSize: 14, color: t.text))),
           Text(
             value,
-            style: monoStyle(fontSize: 11, color: t.textMuted, letterSpacing: 0.3),
+            style: interStyle(fontSize: 11, color: t.textMuted, letterSpacing: 0.3),
           ),
         ],
       ),

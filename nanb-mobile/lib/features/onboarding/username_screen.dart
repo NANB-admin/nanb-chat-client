@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../../core/models/api_error.dart';
 import 'widgets/nanb_button.dart';
 import 'widgets/onb_shell.dart';
@@ -95,13 +95,13 @@ class _UsernameScreenState extends ConsumerState<UsernameScreen> {
               const SizedBox(height: 8),
               Text(
                 _error!,
-                style: monoStyle(fontSize: 11, color: t.danger, letterSpacing: 0.3),
+                style: interStyle(fontSize: 11, color: t.danger, letterSpacing: 0.3),
               ),
             ] else if (_isValidLocal) ...[
               const SizedBox(height: 8),
               Text(
                 '✓ format ok',
-                style: monoStyle(fontSize: 11, color: t.accent, letterSpacing: 0.3),
+                style: interStyle(fontSize: 11, color: t.accent, letterSpacing: 0.3),
               ),
             ],
             const SizedBox(height: 24),
@@ -147,7 +147,7 @@ class _UsernameField extends StatelessWidget {
             padding: const EdgeInsets.only(right: 4),
             child: Text(
               '@',
-              style: monoStyle(fontSize: 16, color: t.textFaint),
+              style: interStyle(fontSize: 16, color: t.textFaint),
             ),
           ),
           Expanded(
@@ -160,7 +160,7 @@ class _UsernameField extends StatelessWidget {
                 border: InputBorder.none,
                 contentPadding: EdgeInsets.symmetric(vertical: 14),
               ),
-              style: monoStyle(fontSize: 16, color: t.text),
+              style: interStyle(fontSize: 16, color: t.text),
             ),
           ),
           if (isValid)
@@ -189,7 +189,7 @@ class _HeadsUp extends StatelessWidget {
         children: [
           Text(
             'HEADS UP',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 10.5,
               color: t.textFaint,
               letterSpacing: 0.4,

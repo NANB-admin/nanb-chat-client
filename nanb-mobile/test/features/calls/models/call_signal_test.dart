@@ -184,4 +184,23 @@ void main() {
       );
     });
   });
+
+  group('group invite', () {
+    test('round-trips the group flag', () {
+      final decoded = CallSignal.tryDecode(CallSignal.invite(
+              callId: 'c',
+              mediaKind: CallMediaKind.audio,
+              fromDeviceId: 'd',
+              group: true)
+          .encode());
+      expect(decoded!.group, isTrue);
+    });
+
+    test('a 1:1 invite carries no group flag', () {
+      final decoded = CallSignal.tryDecode(CallSignal.invite(
+              callId: 'c', mediaKind: CallMediaKind.audio, fromDeviceId: 'd')
+          .encode());
+      expect(decoded!.group, isFalse);
+    });
+  });
 }

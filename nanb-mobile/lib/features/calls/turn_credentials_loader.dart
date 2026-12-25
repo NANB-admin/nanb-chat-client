@@ -21,7 +21,7 @@ Future<CallIceConfig> loadCallIceConfig(
       final c = await fetch();
       return CallIceConfig(
         iceServers: [
-          {'urls': c.urls, 'username': c.username, 'credential': c.credential},
+          {'urls': orderTurnUrls(c.urls), 'username': c.username, 'credential': c.credential},
         ],
       );
     } catch (e) {
@@ -31,6 +31,27 @@ Future<CallIceConfig> loadCallIceConfig(
   }
   throw StateError(
       'turn: credentials unavailable after $attempts attempts: $lastError');
+}
+
+/// Orders TURN urls UDP first, then plain TCP, then TLS (`turns:`) last, so ICE
+/// gathers and checks the lowest-latency relay path first and only falls back to
+/// a TCP/TLS relay (head-of-line blocking => seconds of audio delay under loss)
+/// when UDP is blocked. Stable within a class; nothing is dropped, so
+/// `turns:...:443` stays available as the last-resort fallback.
+List<String> orderTurnUrls(List<String> urls) {
+  int rank(String u) {
+    final lower = u.toLowerCase();
+    if (lower.startsWith('turns:')) return 2;
+    if (lower.contains('transport=tcp')) return 1;
+    return 0;
+  }
+
+  final indexed = urls.asMap().entries.toList()
+    ..sort((a, b) {
+      final r = rank(a.value).compareTo(rank(b.value));
+      return r != 0 ? r : a.key.compareTo(b.key);
+    });
+  return [for (final e in indexed) e.value];
 }
 
 /// Linear backoff: 400ms, 800ms, 1200ms, … — short enough to keep call setup

@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../onboarding/widgets/nanb_button.dart';
 import 'models/conversation.dart';
 import 'models/conversation_kind.dart';
@@ -574,7 +574,7 @@ class _GroupHeader extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             '$members members · MLS group · epoch $epoch',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 11,
               color: t.textMuted,
               letterSpacing: 0.3,
@@ -651,7 +651,7 @@ class _ActionsRow extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 label,
-                style: monoStyle(
+                style: interStyle(
                   fontSize: 10,
                   color: active ? t.accent : t.textMuted,
                   letterSpacing: 0.3,
@@ -690,7 +690,7 @@ class _MembersSection extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
               'MEMBERS',
-              style: monoStyle(fontSize: 10, color: t.textFaint, letterSpacing: 1),
+              style: interStyle(fontSize: 10, color: t.textFaint, letterSpacing: 1),
             ),
           ),
           Container(
@@ -757,14 +757,14 @@ class _MemberRow extends StatelessWidget {
                     children: [
                       Text(
                         m.isSelf ? '${m.username} (you)' : m.username,
-                        style: monoStyle(fontSize: 13, color: t.text),
+                        style: interStyle(fontSize: 13, color: t.text),
                       ),
                     ],
                   ),
                   if (m.isAdmin)
                     Text(
                       'Admin',
-                      style: monoStyle(
+                      style: interStyle(
                         fontSize: 10,
                         color: t.textMuted,
                         letterSpacing: 0.3,
@@ -822,7 +822,7 @@ class _AddMemberRow extends StatelessWidget {
             const SizedBox(width: 10),
             Text(
               'Add member',
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 12,
                 color: t.text,
                 letterSpacing: 0.3,
@@ -855,7 +855,7 @@ class _DangerSection extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
               'DANGER ZONE',
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 10,
                 color: t.textFaint,
                 letterSpacing: 1,

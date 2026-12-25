@@ -6,6 +6,9 @@ import 'package:cryptography/cryptography.dart';
 
 import '../secure_storage/secure_storage.dart';
 import 'add_member_result.dart';
+import 'batch_seal_opener.dart';
+import 'off_ui_thread.dart';
+import 'sealed_blob_batch.dart';
 import 'conversation_crypto_state.dart';
 import 'crypto_bridge.dart';
 import 'decrypt_mls_result.dart';
@@ -34,7 +37,11 @@ import 'unidentified_access.dart';
 ///   - Group operations (1:1 only).
 ///   - RFC 9420 compliance.
 class CryptoBridgeDart
-    implements CryptoBridge, SealOpener, UnidentifiedAccessProvider {
+    implements
+        CryptoBridge,
+        SealOpener,
+        BatchSealOpener,
+        UnidentifiedAccessProvider {
   CryptoBridgeDart({required SecureStorage storage}) : _storage = storage;
 
   final SecureStorage _storage;
@@ -50,9 +57,21 @@ class CryptoBridgeDart
   /// correctly targeted at us always opens. Throws on a wrong-target/corrupt blob.
   @override
   Future<List<int>> openSealed(List<int> sealed) async {
+    // The cached key pair already holds its public half; re-deriving it from
+    // the private bytes (what `open` does) is a whole extra X25519 multiply.
     final keyPair = await _ensureXLoaded();
-    final priv = await keyPair.extractPrivateKeyBytes();
-    return _sealedCodec.open(recipientX25519PrivKey: priv, sealed: sealed);
+    return _sealedCodec.openWithKeyPair(recipientKeyPair: keyPair, sealed: sealed);
+  }
+
+  /// Opens a whole chunk of sealed blobs on a background isolate, so the
+  /// pure-Dart X25519 + AES-GCM leaves the UI isolate and overlaps the
+  /// decrypt/persist of earlier envelopes. See [BatchSealOpener].
+  @override
+  Future<List<Uint8List?>> openSealedBatch(List<List<int>> sealed) async {
+    final keyPair = await _ensureXLoaded();
+    final priv = Uint8List.fromList(await keyPair.extractPrivateKeyBytes());
+    final blobs = [for (final s in sealed) Uint8List.fromList(s)];
+    return runOffUiThread(() => openSealedBlobs(priv, blobs));
   }
 
   /// Sealed-sender Phase 2 (unidentified access): the UAK is HKDF(x25519_priv,

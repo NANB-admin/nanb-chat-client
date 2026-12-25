@@ -44,6 +44,38 @@ void main() {
       expect(await afterRestart.recordFailure('env-1'), 2);
     });
 
+    test('keeps counting across a backlog as large as a full mailbox', () async {
+      // 819 unopenable envelopes pushed each other out of a 500-entry map, so
+      // none ever reached the drop threshold.
+      final log = EnvelopeRetryLog(storage: SecureStorageInMemory());
+      for (var i = 0; i < 5000; i++) {
+        await log.recordFailure('env-$i');
+      }
+
+      expect(await log.recordFailure('env-0'), 2);
+    });
+
+    test('does not rewrite the stored counts once per failure in a pass', () async {
+      final storage = _CountingStorage();
+      final log = EnvelopeRetryLog(storage: storage)..beginPass();
+
+      for (var i = 0; i < 200; i++) {
+        await log.recordFailure('env-$i');
+      }
+
+      expect(storage.writes, lessThan(10));
+    });
+
+    test('saves the counts of a finished pass', () async {
+      final storage = SecureStorageInMemory();
+      final log = EnvelopeRetryLog(storage: storage)..beginPass();
+      await log.recordFailure('env-1');
+      log.endPass();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(await EnvelopeRetryLog(storage: storage).recordFailure('env-1'), 2);
+    });
+
     test('counts each envelope separately', () async {
       final log = EnvelopeRetryLog(storage: SecureStorageInMemory());
 
@@ -111,4 +143,14 @@ void main() {
       expect(await EnvelopeRetryLog(storage: storage).recordFailure('env-1'), 1);
     });
   });
+}
+
+class _CountingStorage extends SecureStorageInMemory {
+  int writes = 0;
+
+  @override
+  Future<void> putString(String key, String value) {
+    writes++;
+    return super.putString(key, value);
+  }
 }

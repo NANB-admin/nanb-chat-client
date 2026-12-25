@@ -5,12 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
 import '../../core/models/device.dart';
 import '../../core/models/device_kind.dart';
 import '../onboarding/widgets/nanb_button.dart';
+import 'widgets/own_device_sync_banner.dart';
 import 'widgets/settings_scaffold.dart';
 
 /// Max devices an account may have linked at once (mirrors the client cap; the
@@ -38,6 +40,27 @@ class _LinkedDevicesScreenState extends ConsumerState<LinkedDevicesScreen> {
   }
 
   bool _busy = false;
+  bool _syncing = false;
+
+  /// Asks the other devices to replay chat history to this one.
+  Future<void> _syncHistory() async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _syncing = true);
+    try {
+      final asked =
+          await ref.read(conversationsProvider).requestHistoryFromOtherDevices();
+      messenger.showSnackBar(SnackBar(
+        content: Text(asked == 0
+            ? 'No chats to sync yet.'
+            : 'Asked your other devices for history. Keep them open; chats '
+                'fill in over the next minute or two.'),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Sync failed: $e')));
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
 
   Future<List<Device>> _load({bool connect = true}) async {
     // The notifier sets the bearer token on connect(); ensure that's done on
@@ -122,6 +145,9 @@ class _LinkedDevicesScreenState extends ConsumerState<LinkedDevicesScreen> {
           final atCap = devices.length >= _maxDevices;
           return ListView(
             children: [
+              OwnDeviceSyncBanner(
+                  progress:
+                      ref.read(conversationsProvider).ownDeviceSyncProgress),
               SettingsSectionHeader(
                   label: '${devices.length} of $_maxDevices devices'),
               SettingsCard(
@@ -159,6 +185,19 @@ class _LinkedDevicesScreenState extends ConsumerState<LinkedDevicesScreen> {
                   ),
                 ),
               ),
+              if (devices.length > 1)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: NanbButton(
+                      label: 'Sync chat history from other devices',
+                      kind: NanbButtonKind.secondary,
+                      icon: Icons.sync,
+                      onPressed: _syncing ? null : _syncHistory,
+                    ),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 0),
                 child: Text(
@@ -276,7 +315,7 @@ class _DeviceRow extends StatelessWidget {
                         ),
                         child: Text(
                           'WEB',
-                          style: monoStyle(
+                          style: interStyle(
                             fontSize: 9,
                             color: t.textMuted,
                             letterSpacing: 0.5,
@@ -295,7 +334,7 @@ class _DeviceRow extends StatelessWidget {
                         ),
                         child: Text(
                           'THIS DEVICE',
-                          style: monoStyle(
+                          style: interStyle(
                             fontSize: 9,
                             color: t.accent,
                             letterSpacing: 0.5,
@@ -318,7 +357,7 @@ class _DeviceRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     _linkedAtLabel,
-                    style: monoStyle(
+                    style: interStyle(
                       fontSize: 10,
                       color: t.textFaint,
                       letterSpacing: 0.3,
@@ -329,7 +368,7 @@ class _DeviceRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     _expiresLabel,
-                    style: monoStyle(
+                    style: interStyle(
                       fontSize: 10,
                       color: t.textFaint,
                       letterSpacing: 0.3,
@@ -375,7 +414,7 @@ class _ErrorBody extends StatelessWidget {
             Text(
               error.toString(),
               textAlign: TextAlign.center,
-              style: monoStyle(fontSize: 11, color: t.textMuted, letterSpacing: 0.3),
+              style: interStyle(fontSize: 11, color: t.textMuted, letterSpacing: 0.3),
             ),
           ],
         ),

@@ -263,6 +263,7 @@ class _RecordingApi implements ApiClient {
     required List<int> signature,
     List<int> devicePubKey = const [],
     List<int> x25519PubKey = const [],
+    bool keepOtherDevices = false,
   }) =>
       throw UnsupportedError('not used by migrator');
   @override

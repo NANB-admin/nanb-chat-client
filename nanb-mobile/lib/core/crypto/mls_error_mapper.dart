@@ -24,6 +24,10 @@ class MlsErrorMapper {
         return MlsNotImplementedException(message);
       case 'mls_unknown_group':
         return MlsUnknownGroupException(message);
+      case 'mls_duplicate_message':
+        return MlsDuplicateMessageException(message);
+      case 'mls_buffered_future':
+        return MlsBufferedFutureException(message);
       case 'mls_decrypt_failed':
         return MlsDecryptException(message);
       case 'mls_io':

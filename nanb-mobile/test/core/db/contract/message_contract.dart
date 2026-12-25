@@ -243,6 +243,30 @@ void runMessageContract(AppDatabase Function() create) {
     });
   });
 
+  group('messagesByClientId', () {
+    Future<AppDatabase> seeded() async {
+      final db = await openDb(create);
+      await db.upsertConversation(convo('c1'));
+      await db.upsertMessages('c1', [
+        msg('e1', 1000, sender: 'dev-a', clientMsgId: 'cm1'),
+        msg('e2', 2000, sender: 'dev-a', clientMsgId: 'cm2'),
+      ]);
+      return db;
+    }
+
+    test('returns the message carrying that client id', () async {
+      final db = await seeded();
+
+      expect(ids(await db.messagesByClientId('c1', 'cm1')), ['e1']);
+    });
+
+    test('does not reach into another conversation', () async {
+      final db = await seeded();
+
+      expect(await db.messagesByClientId('c2', 'cm1'), isEmpty);
+    });
+  });
+
   group('hasMessageWithClientId', () {
     test('is true for a matching sender and client id', () async {
       final db = await openDb(create);

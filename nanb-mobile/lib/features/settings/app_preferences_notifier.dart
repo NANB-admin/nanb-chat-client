@@ -75,9 +75,6 @@ class AppPreferencesNotifier extends ChangeNotifier {
   Future<void> setTextSize(TextSize size) =>
       _update(_value.copyWith(textSize: size));
 
-  Future<void> setNotificationsEnabled(bool enabled) =>
-      _update(_value.copyWith(notificationsEnabled: enabled));
-
   Future<void> setDisappearingDefault(DisappearingDefault d) =>
       _update(_value.copyWith(disappearingDefault: d));
 
@@ -95,6 +92,9 @@ class AppPreferencesNotifier extends ChangeNotifier {
 
   Future<void> setSendReadReceipts(bool enabled) =>
       _update(_value.copyWith(sendReadReceipts: enabled));
+
+  Future<void> setSendTypingIndicators(bool enabled) =>
+      _update(_value.copyWith(sendTypingIndicators: enabled));
 
   Future<void> setLinkPreviewMode(LinkPreviewMode mode) =>
       _update(_value.copyWith(linkPreviewMode: mode));

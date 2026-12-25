@@ -1,4 +1,8 @@
 import '../models/sticker.dart';
+import '../models/sticker_clip.dart';
+import '../models/sticker_clip_exception.dart';
+import '../models/sticker_image.dart';
+import 'sticker_clip_codec.dart';
 import 'sticker_normalizer.dart';
 import 'user_sticker_store.dart';
 
@@ -16,9 +20,23 @@ class StickerCollector {
   final UserStickerStore _store;
 
   /// Returns the saved sticker, or null when [bytes] isn't a decodable image.
-  Future<Sticker?> addFromBytes(List<int> bytes, String mimeType) async {
+  /// A [clip] (the voice clip a received sticker carried) stays attached.
+  Future<Sticker?> addFromBytes(
+    List<int> bytes,
+    String mimeType, {
+    StickerClip? clip,
+  }) async {
     final image = await _normalizer.normalize(bytes, mimeType);
     if (image == null) return null;
-    return _store.add(image);
+    if (clip == null) return _store.add(image);
+    try {
+      return await _store.add(StickerImage(
+        bytes: StickerClipCodec.pack(image.bytes, clip),
+        mimeType: image.mimeType,
+      ));
+    } on StickerClipException {
+      // A clip the sticker can't carry (too big) costs the clip, not the sticker.
+      return _store.add(image);
+    }
   }
 }

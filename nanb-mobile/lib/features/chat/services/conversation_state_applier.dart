@@ -19,14 +19,25 @@ class ConversationStateApplier {
     required ConversationStateStore store,
     required Future<void> Function(String conversationId, ChatMessage message)
         deleteMessageLocal,
-  })  : _settings = settings,
+    void Function(String conversationId)? onConversationRead,
+    Future<void> Function(String conversationId, int upToMs)? beforeClear,
+  })  : _beforeClear = beforeClear,
+        _settings = settings,
         _store = store,
-        _deleteMessageLocal = deleteMessageLocal;
+        _deleteMessageLocal = deleteMessageLocal,
+        _onConversationRead = onConversationRead;
 
   final NotifierServiceHost _host;
   final ConversationSettingsService _settings;
   final ConversationStateStore _store;
   final Future<void> Function(String, ChatMessage) _deleteMessageLocal;
+
+  /// Called when a sibling device's read position leaves NO unread incoming
+  /// message in a conversation, so this device can dismiss its notification.
+  final void Function(String conversationId)? _onConversationRead;
+
+  /// Told what a sibling's clear is about to remove, before the first delete.
+  final Future<void> Function(String conversationId, int upToMs)? _beforeClear;
 
   /// Page size when sweeping older, not-in-memory rows for a clear.
   static const int _clearPage = 200;
@@ -107,11 +118,13 @@ class ConversationStateApplier {
     final remaining =
         live.messages.where((m) => _isUnreadCandidate(m, upToMs)).length;
     final next = remaining < live.unreadCount ? remaining : live.unreadCount;
-    if (next == live.unreadCount) return;
-    final updated = live.copyWith(unreadCount: next);
-    _host.setConversation(id, updated);
-    await _host.db.upsertConversation(updated);
-    _host.notifyHost();
+    if (next != live.unreadCount) {
+      final updated = live.copyWith(unreadCount: next);
+      _host.setConversation(id, updated);
+      await _host.db.upsertConversation(updated);
+      _host.notifyHost();
+    }
+    if (remaining == 0) _onConversationRead?.call(id);
   }
 
   /// Deletes every local message with serverTs <= [upToMs] (with the same
@@ -120,6 +133,7 @@ class ConversationStateApplier {
   Future<void> _applyClear(String id, int upToMs) async {
     final live = _host.conversation(id);
     if (live == null) return;
+    await _beforeClear?.call(id, upToMs);
     final done = <String>{};
     for (final m in live.messages
         .where((m) => m.serverTs.millisecondsSinceEpoch <= upToMs)

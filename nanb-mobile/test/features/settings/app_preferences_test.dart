@@ -75,7 +75,7 @@ void main() {
       const p = AppPreferences();
       expect(p.themeMode, equals(AppThemeMode.system));
       expect(p.textSize, equals(TextSize.medium));
-      expect(p.notificationsEnabled, isTrue);
+      expect(p.sendTypingIndicators, isTrue); // on by default
       expect(p.disappearingDefault, equals(DisappearingDefault.oneWeek));
       expect(p.biometricUnlock, isFalse);
       expect(p.serverUrl, equals('https://nanb.link'));
@@ -99,7 +99,7 @@ void main() {
       final next = base.copyWith(themeMode: AppThemeMode.dark, useTor: true);
       expect(next.themeMode, equals(AppThemeMode.dark));
       expect(next.useTor, isTrue);
-      expect(next.notificationsEnabled, equals(base.notificationsEnabled));
+      expect(next.sendTypingIndicators, equals(base.sendTypingIndicators));
       expect(next.serverUrl, equals(base.serverUrl));
     });
 
@@ -137,7 +137,7 @@ void main() {
       const next = AppPreferences(
         themeMode: AppThemeMode.dark,
         textSize: TextSize.large,
-        notificationsEnabled: false,
+        sendTypingIndicators: false,
         disappearingDefault: DisappearingDefault.oneWeek,
         biometricUnlock: true,
         serverUrl: 'https://example.com',
@@ -155,9 +155,9 @@ void main() {
     });
 
     test('treats malformed boolean as false', () async {
-      await storage.putString('pref.notifications_enabled', 'maybe');
+      await storage.putString('pref.send_typing_indicators', 'maybe');
       final loaded = await repo.load();
-      expect(loaded.notificationsEnabled, isFalse);
+      expect(loaded.sendTypingIndicators, isFalse);
     });
 
     test('treats malformed socks port as the default', () async {
@@ -247,12 +247,12 @@ void main() {
     test('setting the same value is a no-op (no notify, no write)', () async {
       var notifyCount = 0;
       notifier.addListener(() => notifyCount++);
-      await notifier.setNotificationsEnabled(true); // default is true
+      await notifier.setSendTypingIndicators(true); // default is true
       expect(notifyCount, equals(0));
     });
 
     test('every setter persists its field', () async {
-      await notifier.setNotificationsEnabled(false);
+      await notifier.setSendTypingIndicators(false);
       await notifier.setDisappearingDefault(DisappearingDefault.oneDay);
       await notifier.setBiometricUnlock(true);
       await notifier.setServerUrl('https://staging');
@@ -265,7 +265,7 @@ void main() {
       await notifier.setPushPromptSeen(true);
 
       final loaded = await AppPreferencesRepository(storage).load();
-      expect(loaded.notificationsEnabled, isFalse);
+      expect(loaded.sendTypingIndicators, isFalse);
       expect(loaded.pushOverFcmEnabled, isTrue);
       expect(loaded.pushPromptSeen, isTrue);
       expect(loaded.disappearingDefault, equals(DisappearingDefault.oneDay));

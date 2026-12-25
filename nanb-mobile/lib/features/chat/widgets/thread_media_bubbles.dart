@@ -7,6 +7,7 @@ import '../../../app/router.dart';
 import '../conversations_notifier.dart';
 import '../models/chat_message.dart';
 import '../voice/voice_player_controller.dart';
+import 'delivery_tick.dart';
 import 'message_bubble.dart';
 import 'image_viewer_screen.dart';
 import 'message_bubble_image.dart';
@@ -47,7 +48,7 @@ class MediaBubbleStatusWrap extends StatelessWidget {
       // (delete / retry) wired one level up in the message list.
       content = InkWell(
         onTap: onRetry,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
         child: child,
       );
     }
@@ -63,8 +64,8 @@ class MediaBubbleStatusWrap extends StatelessWidget {
         : content;
     // The persistent delivery tick sits BELOW the attachment, right-aligned, so
     // it never covers the timestamp painted on the media itself.
-    final icon = _tickIcon();
-    if (icon == null) return media;
+    final tick = status;
+    if (tick == null || tick == BubbleStatus.pending) return media;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       mainAxisSize: MainAxisSize.min,
@@ -72,10 +73,10 @@ class MediaBubbleStatusWrap extends StatelessWidget {
         media,
         Padding(
           padding: const EdgeInsets.only(top: 3, right: 2),
-          child: Icon(
-            icon,
-            size: 13,
-            color: status == BubbleStatus.read ? readColor : faintColor,
+          child: DeliveryTick(
+            status: tick,
+            mutedColor: faintColor,
+            readColor: readColor,
           ),
         ),
       ],
@@ -126,19 +127,6 @@ class MediaBubbleStatusWrap extends StatelessWidget {
     }
     return const SizedBox.shrink();
   }
-
-  IconData? _tickIcon() {
-    switch (status) {
-      case BubbleStatus.sent:
-        return Icons.check;
-      case BubbleStatus.delivered:
-      case BubbleStatus.read:
-        return Icons.done_all;
-      case BubbleStatus.pending:
-      case null:
-        return null;
-    }
-  }
 }
 
 /// Async-load wrapper around `MessageBubbleImage`. Lazy-fetches the
@@ -159,6 +147,7 @@ class _ImageBubbleAsyncState extends State<ImageBubbleAsync> {
   // never drops back to the placeholder: a synchronous cache peek in initState
   // paints the already-decrypted bytes on the very first frame.
   Uint8List? _bytes;
+  bool _failed = false;
 
   @override
   void initState() {
@@ -180,14 +169,30 @@ class _ImageBubbleAsyncState extends State<ImageBubbleAsync> {
     super.didUpdateWidget(old);
     // A message's media is immutable, so once we hold bytes we keep them across
     // rebuilds. Only (re)load when there's still nothing to show.
-    if (_bytes == null) _load();
+    // A failed download waits for a tap instead of repeating on every rebuild.
+    if (_bytes == null && !_failed) _load();
   }
 
   Future<void> _load() async {
-    final bytes = await widget.notifier.mediaBytesFor(widget.message);
-    if (!mounted || bytes == null) return;
-    setState(
-        () => _bytes = bytes is Uint8List ? bytes : Uint8List.fromList(bytes));
+    List<int>? bytes;
+    try {
+      bytes = await widget.notifier.mediaBytesFor(widget.message);
+    } catch (_) {
+      // Shown as a failed download; the tap retries.
+    }
+    if (!mounted) return;
+    final loaded = bytes;
+    setState(() {
+      _failed = loaded == null;
+      if (loaded != null) {
+        _bytes = loaded is Uint8List ? loaded : Uint8List.fromList(loaded);
+      }
+    });
+  }
+
+  void _retry() {
+    setState(() => _failed = false);
+    _load();
   }
 
   String get _time {
@@ -208,10 +213,12 @@ class _ImageBubbleAsyncState extends State<ImageBubbleAsync> {
   @override
   Widget build(BuildContext context) {
     final bytes = _bytes;
-    final caption = bytes == null && widget.message.body.isEmpty
+    final caption = _failed
+        ? "Couldn't load. Tap to retry"
+        : bytes == null && widget.message.body.isEmpty
         ? 'Decrypting…'
         : (widget.message.body.isEmpty ? null : widget.message.body);
-    return MessageBubbleImage(
+    final bubble = MessageBubbleImage(
       time: _time,
       mine: widget.message.mine,
       caption: caption,
@@ -219,8 +226,14 @@ class _ImageBubbleAsyncState extends State<ImageBubbleAsync> {
       bytes: bytes,
       onTap: bytes == null
           ? null
-          : () => ImageViewerScreen.open(context, bytes),
+          : () => ImageViewerScreen.open(
+              context,
+              bytes,
+              filename: widget.message.mediaFilename,
+              envelopeId: widget.message.envelopeId,
+            ),
     );
+    return _failed ? GestureDetector(onTap: _retry, child: bubble) : bubble;
   }
 }
 
@@ -228,10 +241,16 @@ class _ImageBubbleAsyncState extends State<ImageBubbleAsync> {
 /// Bytes are fetched + decrypted on the first play tap (lazy) so scrolling
 /// past unread voice notes doesn't fan out a wave of downloads.
 class VoiceBubble extends StatefulWidget {
-  const VoiceBubble({super.key, required this.message, required this.notifier});
+  const VoiceBubble({
+    super.key,
+    required this.message,
+    required this.notifier,
+    this.status,
+  });
 
   final ChatMessage message;
   final ConversationsNotifier notifier;
+  final BubbleStatus? status;
 
   @override
   State<VoiceBubble> createState() => _VoiceBubbleState();
@@ -310,6 +329,7 @@ class _VoiceBubbleState extends State<VoiceBubble> {
     return MessageBubbleVoice(
       time: _hhmm,
       mine: widget.message.mine,
+      status: widget.status,
       controller: c,
       duration: _fallbackDuration,
       onPlayPause: _loading ? null : _togglePlay,

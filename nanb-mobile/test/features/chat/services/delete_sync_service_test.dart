@@ -249,4 +249,18 @@ void main() {
 
     expect(h.deleted, isEmpty);
   });
+
+  test('deletes a message held under another envelope id', () async {
+    final h = _Harness([_msg('e1').copyWith(clientMsgId: 'cid-1')]);
+
+    await h.service.applyInbound(
+      conversationId: _convoId,
+      control: const MessageControl.deleteForMe('siblings-copy',
+          targetCid: 'cid-1'),
+      senderDeviceId: _siblingDevice,
+      myDeviceId: _myDevice,
+    );
+
+    expect(h.deleted, ['e1']);
+  });
 }

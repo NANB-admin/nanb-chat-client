@@ -5,6 +5,8 @@
 ///   mls_not_implemented   -> MlsNotImplementedException
 ///   mls_unknown_group     -> MlsUnknownGroupException
 ///   mls_decrypt_failed    -> MlsDecryptException
+///   mls_duplicate_message -> MlsDuplicateMessageException
+///   mls_buffered_future   -> MlsBufferedFutureException
 ///   mls_io                -> MlsIoException
 ///   mls_invalid_argument  -> MlsArgumentException
 ///   mls_orphan_welcome    -> MlsOrphanWelcomeException
@@ -37,6 +39,24 @@ class MlsDecryptException extends MlsException {
   const MlsDecryptException(super.message);
   @override
   String toString() => 'MlsDecryptException: $message';
+}
+
+/// CoreCrypto already decrypted this exact message (a redelivery, or the same
+/// ciphertext submitted twice by a sender's retry). Its plaintext was delivered
+/// the first time, so this says nothing about the health of the group.
+class MlsDuplicateMessageException extends MlsDecryptException {
+  const MlsDuplicateMessageException(super.message);
+  @override
+  String toString() => 'MlsDuplicateMessageException: $message';
+}
+
+/// The message belongs to the NEXT epoch: it arrived before the Commit that
+/// creates it. CoreCrypto kept it and hands its plaintext back in
+/// `DecryptMlsResult.buffered` when that Commit is processed. Not a failure.
+class MlsBufferedFutureException extends MlsDecryptException {
+  const MlsBufferedFutureException(super.message);
+  @override
+  String toString() => 'MlsBufferedFutureException: $message';
 }
 
 /// Underlying SQLite or filesystem failure inside CoreCrypto's store.

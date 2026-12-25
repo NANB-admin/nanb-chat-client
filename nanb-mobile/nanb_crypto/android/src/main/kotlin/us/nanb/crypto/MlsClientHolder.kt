@@ -135,8 +135,14 @@ object MlsClientHolder {
         }
     }
 
-    fun get(): CoreCryptoClient {
-        return client
+    /**
+     * Returns the client, WAITING for any in-flight init/mlsInit/wipe to finish
+     * (those hold this object's monitor). Init now runs off the main thread, so
+     * a call racing it must block briefly rather than fail with "not inited".
+     * Only call from a background thread.
+     */
+    fun get(): CoreCryptoClient = synchronized(this) {
+        client
             ?: throw IllegalStateException("MlsClientHolder.initIfNeeded must be called first")
     }
 

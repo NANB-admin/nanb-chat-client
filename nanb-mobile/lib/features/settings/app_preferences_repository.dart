@@ -15,13 +15,13 @@ class AppPreferencesRepository {
 
   static const _kThemeMode = 'pref.theme_mode';
   static const _kTextSize = 'pref.text_size';
-  static const _kNotifications = 'pref.notifications_enabled';
   static const _kDisappearing = 'pref.disappearing_default';
   static const _kBiometric = 'pref.biometric_unlock';
   static const _kPasscodeEnabled = 'pref.passcode_enabled';
   static const _kBlockScreenshots = 'pref.block_screenshots';
   static const _kBlockForwarding = 'pref.block_forwarding';
   static const _kSendReadReceipts = 'pref.send_read_receipts';
+  static const _kSendTyping = 'pref.send_typing_indicators';
   static const _kServerUrl = 'pref.server_url';
   static const _kUseTor = 'pref.use_tor';
   static const _kTorOnionUrl = 'pref.tor_onion_url';
@@ -39,7 +39,6 @@ class AppPreferencesRepository {
     return AppPreferences(
       themeMode: AppThemeMode.fromName(await _storage.getString(_kThemeMode)),
       textSize: TextSize.fromName(await _storage.getString(_kTextSize)),
-      notificationsEnabled: _readBool(await _storage.getString(_kNotifications), defaultValue: true),
       disappearingDefault:
           _readDisappearing(await _storage.getString(_kDisappearing)),
       biometricUnlock: _readBool(await _storage.getString(_kBiometric), defaultValue: false),
@@ -47,6 +46,7 @@ class AppPreferencesRepository {
       blockScreenshots: _readBool(await _storage.getString(_kBlockScreenshots), defaultValue: false),
       blockForwarding: _readBool(await _storage.getString(_kBlockForwarding), defaultValue: false),
       sendReadReceipts: _readBool(await _storage.getString(_kSendReadReceipts), defaultValue: true),
+      sendTypingIndicators: _readBool(await _storage.getString(_kSendTyping), defaultValue: true),
       serverUrl: await _storage.getString(_kServerUrl) ?? const AppPreferences().serverUrl,
       useTor: _readBool(await _storage.getString(_kUseTor), defaultValue: false),
       torOnionUrl: await _storage.getString(_kTorOnionUrl) ?? '',
@@ -73,13 +73,13 @@ class AppPreferencesRepository {
   Future<void> save(AppPreferences prefs) async {
     await _storage.putString(_kThemeMode, prefs.themeMode.name);
     await _storage.putString(_kTextSize, prefs.textSize.name);
-    await _storage.putString(_kNotifications, prefs.notificationsEnabled.toString());
     await _storage.putString(_kDisappearing, prefs.disappearingDefault.name);
     await _storage.putString(_kBiometric, prefs.biometricUnlock.toString());
     await _storage.putString(_kPasscodeEnabled, prefs.passcodeEnabled.toString());
     await _storage.putString(_kBlockScreenshots, prefs.blockScreenshots.toString());
     await _storage.putString(_kBlockForwarding, prefs.blockForwarding.toString());
     await _storage.putString(_kSendReadReceipts, prefs.sendReadReceipts.toString());
+    await _storage.putString(_kSendTyping, prefs.sendTypingIndicators.toString());
     await _storage.putString(_kServerUrl, prefs.serverUrl);
     await _storage.putString(_kUseTor, prefs.useTor.toString());
     await _storage.putString(_kTorOnionUrl, prefs.torOnionUrl);

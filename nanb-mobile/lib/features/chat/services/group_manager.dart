@@ -38,13 +38,17 @@ class GroupManager {
     required Future<List<Device>> Function() myDeviceList,
     required void Function(Account) recordPeerDisplayName,
     required int? Function() contentTtlSeconds,
+    required Future<List<int>> Function(
+            String accountId, String username, String deviceId)
+        deviceKey,
   })  : _host = host,
         _crypto = crypto,
         _api = api,
         _sessions = sessions,
         _myDeviceList = myDeviceList,
         _recordPeerDisplayName = recordPeerDisplayName,
-        _contentTtlSeconds = contentTtlSeconds;
+        _contentTtlSeconds = contentTtlSeconds,
+        _deviceKey = deviceKey;
 
   final NotifierServiceHost _host;
   final CryptoBridge _crypto;
@@ -53,6 +57,17 @@ class GroupManager {
   final Future<List<Device>> Function() _myDeviceList;
   final void Function(Account) _recordPeerDisplayName;
   final int? Function() _contentTtlSeconds;
+
+  /// One device's own sealing key from the server directory, or empty.
+  final Future<List<int>> Function(String, String, String) _deviceKey;
+
+  /// [MemberSeed.x25519PubKey] is the account's key, which only the primary
+  /// device holds; a linked device has its own.
+  Future<List<int>> _seedDeviceKey(MemberSeed seed, String deviceId) async {
+    final key = await _deviceKey(seed.accountId, seed.username, deviceId);
+    if (key.isNotEmpty) return key;
+    return deviceId == seed.deviceId ? seed.x25519PubKey : const [];
+  }
 
   /// Resolves a username to a [MemberSeed] for group creation WITHOUT starting
   /// a 1:1 conversation. Throws (ApiError) if the username doesn't exist.
@@ -183,6 +198,10 @@ class GroupManager {
       isAdmin: true,
       isSelf: true,
     );
+    final inviteeKeys = <String, List<int>>{
+      for (final d in inviteeDevices)
+        d.deviceId: await _seedDeviceKey(d.seed, d.deviceId),
+    };
     final members = [
       selfMember,
       for (final d in inviteeDevices)
@@ -191,7 +210,7 @@ class GroupManager {
           username: d.seed.username,
           deviceId: d.deviceId,
           identityPubKey: d.seed.identityPubKey,
-          x25519PubKey: d.seed.x25519PubKey,
+          x25519PubKey: inviteeKeys[d.deviceId] ?? const [],
           isAdmin: false,
           isSelf: false,
         ),
@@ -241,6 +260,13 @@ class GroupManager {
   ) async {
     final convo = _host.conversation(groupId);
     final name = convo?.groupName ?? '';
+    // Ship the directory's keys, so a broadcast also corrects rows that
+    // members (including older builds) stored wrongly.
+    final keys = <String, List<int>>{
+      for (final m in members)
+        m.deviceId:
+            await _deviceKey(m.accountId, m.username, m.deviceId),
+    };
     final ev = SystemEvent.groupInfo(
       groupName: name,
       groupAvatar: convo?.groupAvatar,
@@ -252,7 +278,9 @@ class GroupManager {
             username: m.username,
             deviceId: m.deviceId,
             identityPubKey: m.identityPubKey,
-            x25519PubKey: m.x25519PubKey,
+            x25519PubKey: keys[m.deviceId]!.isEmpty
+                ? m.x25519PubKey
+                : keys[m.deviceId]!,
             isAdmin: m.isAdmin,
           ),
       ],
@@ -350,6 +378,10 @@ class GroupManager {
       }
 
       // 5. Update local membership projection — one row per new device.
+      final newKeys = <String, List<int>>{
+        for (final d in newDevices)
+          d.deviceId: await _seedDeviceKey(newMember, d.deviceId),
+      };
       final newGms = [
         for (final d in newDevices)
           GroupMember(
@@ -357,7 +389,7 @@ class GroupManager {
             username: newMember.username,
             deviceId: d.deviceId,
             identityPubKey: newMember.identityPubKey,
-            x25519PubKey: newMember.x25519PubKey,
+            x25519PubKey: newKeys[d.deviceId] ?? const [],
             isAdmin: false,
             isSelf: false,
           ),
@@ -398,7 +430,8 @@ class GroupManager {
         peerDeviceId: convo.peerDeviceId,
         peerIdentityPubKey: convo.peerIdentityPubKey,
         peerX25519PubKey: convo.peerX25519PubKey,
-        messages: convo.messages,
+        messages:
+            _host.conversation(conversationId)?.messages ?? convo.messages,
         unreadCount: convo.unreadCount,
         verified: convo.verified,
         hasMoreOlderMessages: convo.hasMoreOlderMessages,
@@ -491,8 +524,10 @@ class GroupManager {
       await _host.db.upsertGroupMembers(conversationId, updatedMembers);
       await _host.db
           .updateConversationGroupFields(conversationId, mlsEpoch: epoch);
-      _host.setConversation(conversationId,
-          convo.copyWith(members: updatedMembers, mlsEpoch: epoch));
+      _host.setConversation(
+          conversationId,
+          (_host.conversation(conversationId) ?? convo)
+              .copyWith(members: updatedMembers, mlsEpoch: epoch));
       _host.notifyHost();
 
       // The Welcome carries no name/roster; existing members harmlessly

@@ -1,6 +1,6 @@
 /// The single reason this device cannot currently be woken by a notification.
 ///
-/// Four independent gates have to line up before a push lands, and to the user
+/// Three independent gates have to line up before a push lands, and to the user
 /// they all look like "notifications are on/off". Naming the ONE that is
 /// actually blocking is the whole point — a tester who has granted the OS
 /// permission and still hears nothing is otherwise stuck, because every screen
@@ -11,9 +11,6 @@
 enum PushBlocker {
   /// Nothing is blocking: the OS will deliver and the server holds a token.
   none,
-
-  /// Settings -> Notifications -> "Enable notifications" is off.
-  appNotificationsOff,
 
   /// Settings -> Privacy -> push over Google/FCM is off. Off by DEFAULT for
   /// privacy, which is why this is the most common surprise: a fresh install

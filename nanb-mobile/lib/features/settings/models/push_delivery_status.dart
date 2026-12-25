@@ -3,19 +3,15 @@ import 'push_blocker.dart';
 
 /// A snapshot of every gate a notification has to pass to reach this device.
 ///
-/// Exists because "notifications don't work" has four independent causes that
+/// Exists because "notifications don't work" has three independent causes that
 /// are indistinguishable from any screen the user can currently see, and the
 /// support answer differs completely between them.
 class PushDeliveryStatus {
   const PushDeliveryStatus({
-    required this.appNotificationsEnabled,
     required this.pushOverFcmEnabled,
     required this.permission,
     required this.hasServerToken,
   });
-
-  /// Settings -> Notifications -> "Enable notifications".
-  final bool appNotificationsEnabled;
 
   /// Settings -> Privacy -> push over Google (FCM). Off by default.
   final bool pushOverFcmEnabled;
@@ -39,7 +35,6 @@ class PushDeliveryStatus {
   /// exists — reporting either of those would send the user chasing the wrong
   /// thing.
   PushBlocker get blocker {
-    if (!appNotificationsEnabled) return PushBlocker.appNotificationsOff;
     if (!pushOverFcmEnabled) return PushBlocker.pushOverFcmOff;
     switch (permission) {
       case PushPermission.denied:

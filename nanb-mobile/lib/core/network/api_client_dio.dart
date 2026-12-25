@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:dio/io.dart';
 
 import 'socks_proxy.dart';
@@ -13,6 +14,7 @@ import '../models/report_request.dart';
 import '../secure_storage/secure_storage.dart';
 import '../secure_storage/secure_storage_impl.dart';
 import 'api_client.dart';
+import 'own_device_key_package_claimer.dart';
 
 /// Production Dio-backed API client. Excluded from coverage — exercised
 /// indirectly via integration during manual ad-hoc testing.
@@ -20,7 +22,7 @@ import 'api_client.dart';
 /// **Timeouts:** the default Dio config has none, which lets a hung server
 /// freeze the UI for hours. We set sane base limits here; the bytes-to-URL
 /// methods (which exchange large media blobs) override with longer values.
-class ApiClientDio implements ApiClient {
+class ApiClientDio implements ApiClient, OwnDeviceKeyPackageClaimer {
   /// [socksProxy], when set, tunnels every request through a local SOCKS5
   /// proxy (Tor). Ignored when a [dio] is injected directly (tests supply
   /// their own adapter). See `core/network/socks_proxy.dart`.
@@ -32,8 +34,21 @@ class ApiClientDio implements ApiClient {
     // routing is applied by [dio], not visible to us). Defaults to whether a
     // [socksProxy] was given for the production constructor.
     bool? onTor,
+    // Fetch media through our own authenticated `/media/stream` endpoint rather
+    // than a presigned CDN/S3 URL. On over Tor (keeps media on the onion path).
+    // The web build now fetches from the CDN like a phone: the media
+    // distribution sends a CORS policy for https://chat.nanb.link (it sent none
+    // until 2026-11-11, which is why the web client used to stream via the
+    // server).
+    bool? streamMedia,
+    // Upload media THROUGH our server (`POST /media/upload`) instead of PUTting
+    // to a presigned S3 URL. The browser cannot reach S3 (cross-origin, no CORS
+    // on the bucket, blocked by the page CSP), so the web build always does.
+    bool? serverUpload,
   })  : _dio = dio ?? _buildDio(baseUrl, socksProxy),
-        _onTor = onTor ?? (socksProxy != null);
+        _onTor = onTor ?? (socksProxy != null),
+        _streamMedia = streamMedia ?? (onTor ?? (socksProxy != null)),
+        _serverUpload = serverUpload ?? kIsWeb;
 
   static Dio _buildDio(String baseUrl, SocksProxyConfig? socksProxy) {
     final dio = Dio(BaseOptions(
@@ -109,6 +124,10 @@ class ApiClientDio implements ApiClient {
   /// endpoint instead of a presigned CDN/S3 URL, so media bytes don't egress
   /// via a Tor exit node. See [getMediaBytes].
   final bool _onTor;
+  final bool _streamMedia;
+  final bool _serverUpload;
+
+  static const _uploadPath = '/media/upload';
 
   /// Releases the underlying Dio and its (possibly SOCKS-patched) HttpClient
   /// connection pool. Called from `apiClientProvider.onDispose` so rebuilding
@@ -339,6 +358,7 @@ class ApiClientDio implements ApiClient {
     required List<int> signature,
     List<int> devicePubKey = const [],
     List<int> x25519PubKey = const [],
+    bool keepOtherDevices = false,
   }) async {
     final r = await _post('/sessions/restore', {
       'username': username,
@@ -347,6 +367,7 @@ class ApiClientDio implements ApiClient {
       'signature': signature,
       if (devicePubKey.isNotEmpty) 'device_pub_key': devicePubKey,
       if (x25519PubKey.isNotEmpty) 'x25519_pub_key': x25519PubKey,
+      if (keepOtherDevices) 'keep_other_devices': true,
     });
     return JwtSession.fromJson({...r, 'username': username});
   }
@@ -441,6 +462,8 @@ class ApiClientDio implements ApiClient {
       'size_bytes': sizeBytes,
       'mime_type': mimeType,
       'ttl_seconds': ?ttlSeconds,
+      // Web: ask for our own upload endpoint instead of a presigned S3 URL.
+      if (_serverUpload) 'server_upload': true,
       // Omit when empty → server keeps legacy open access.
       if (authorizedAccountIds != null && authorizedAccountIds.isNotEmpty)
         'authorized_account_ids': authorizedAccountIds,
@@ -461,7 +484,7 @@ class ApiClientDio implements ApiClient {
 
   @override
   Future<MediaDownload> getMedia(String mediaId) async {
-    if (_onTor) {
+    if (_streamMedia) {
       // On Tor: skip the presigned-URL round trip entirely. Hand back a
       // pointer at our own onion stream endpoint; the server reads the object
       // from S3 inside AWS and streams the (already-E2EE) bytes back over the
@@ -490,6 +513,29 @@ class ApiClientDio implements ApiClient {
     required List<int> bytes,
     required String mimeType,
   }) async {
+    // A server-side upload pointer (see [initMediaUpload]): POST the raw
+    // ciphertext to our own authenticated endpoint rather than PUT to S3.
+    if (url.startsWith(_uploadPath)) {
+      try {
+        await _dio.post<dynamic>(
+          url,
+          data: Stream<List<int>>.fromIterable(<List<int>>[bytes]),
+          options: Options(
+            headers: {
+              ..._authHeaders,
+              Headers.contentLengthHeader: bytes.length,
+            },
+            // The body is opaque ciphertext whatever the media type is.
+            contentType: 'application/octet-stream',
+            sendTimeout: _mediaSendTimeout,
+            receiveTimeout: _mediaReceiveTimeout,
+          ),
+        );
+      } on DioException catch (e) {
+        throw _toApiError(e);
+      }
+      return;
+    }
     try {
       await _dio.put<dynamic>(
         url,
@@ -636,6 +682,29 @@ class ApiClientDio implements ApiClient {
     try {
       final response = await _dio.get<dynamic>(
         '/accounts/$username/key-packages',
+        options: Options(headers: _authHeaders),
+      );
+      final body = Map<String, dynamic>.from(response.data as Map);
+      final devices = (body['devices'] as List?) ?? const [];
+      return [
+        for (final d in devices)
+          DeviceKeyPackageResult(
+            deviceId: (d as Map)['device_id'] as String,
+            keyPackage: bytesFromJson(d['key_package']),
+          ),
+      ];
+    } on DioException catch (e) {
+      throw _toApiError(e);
+    }
+  }
+
+  @override
+  Future<List<DeviceKeyPackageResult>> claimOwnDeviceKeyPackages(
+      String deviceId, int count) async {
+    try {
+      final response = await _dio.get<dynamic>(
+        '/accounts/me/devices/${Uri.encodeComponent(deviceId)}/key-packages',
+        queryParameters: {'count': count},
         options: Options(headers: _authHeaders),
       );
       final body = Map<String, dynamic>.from(response.data as Map);

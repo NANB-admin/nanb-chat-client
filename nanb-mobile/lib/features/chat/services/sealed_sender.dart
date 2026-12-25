@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../../core/crypto/crypto_bridge.dart';
 import '../../../core/crypto/sealed_envelope.dart';
@@ -13,6 +14,7 @@ import '../../../core/push/sealed_delivered_receipt.dart';
 import '../../../core/secure_storage/secure_storage.dart';
 import '../../onboarding/session_repository.dart';
 import '../models/conversation.dart';
+import '../models/group_member.dart';
 import '../models/conversation_kind.dart';
 import '../models/message_control.dart';
 
@@ -43,6 +45,7 @@ class SealedSender {
     required Future<void> Function(Conversation convo) warmDeviceCaches,
     required List<int> Function(Conversation convo, String deviceId)
         x25519ForSender,
+    required Future<List<int>> Function(GroupMember member) groupMemberKey,
     required Future<void> Function(String conversationId, String body)
         sendControl,
     required bool Function() sealedEnabled,
@@ -56,6 +59,7 @@ class SealedSender {
         _myDevices = myDevices,
         _warmDeviceCaches = warmDeviceCaches,
         _x25519ForSender = x25519ForSender,
+        _groupMemberKey = groupMemberKey,
         _sendControl = sendControl,
         _sealedEnabled = sealedEnabled,
         _unauthEnabled = unauthEnabled;
@@ -69,6 +73,7 @@ class SealedSender {
   final List<Device> Function() _myDevices;
   final Future<void> Function(Conversation) _warmDeviceCaches;
   final List<int> Function(Conversation, String) _x25519ForSender;
+  final Future<List<int>> Function(GroupMember) _groupMemberKey;
   final Future<void> Function(String, String) _sendControl;
   final bool Function() _sealedEnabled;
   final bool Function() _unauthEnabled;
@@ -87,6 +92,14 @@ class SealedSender {
   final Set<String> _uakSharedWith = {};
   List<int>? _cachedMyUak;
   bool _commitmentReported = false;
+
+  /// Fingerprint (and time) of the last keys mirrored per peer device. Every
+  /// inbound sealed envelope asks for a mirror, and each ask used to read the
+  /// whole mirrored directory from secure storage (a slow keystore round trip)
+  /// just to find it unchanged. Bounded so a directory entry removed elsewhere
+  /// (conversation delete) is re-mirrored soon after rather than never.
+  final Map<String, (String, DateTime)> _mirroredPeerKeys = {};
+  static const Duration _mirrorMemoTtl = Duration(minutes: 10);
 
   /// Sealed-sender (Phase 1): wraps [payload] in a per-recipient sealed layer
   /// when the gate is on and the recipient device's X25519 key is resolvable.
@@ -222,9 +235,17 @@ class SealedSender {
     final x25519 = await _resolveRecipientX25519(
         convo.peerAccountId, senderDeviceId, conversationId);
     if (x25519 == null || x25519.length != 32) return;
+    final fingerprint = '${base64.encode(x25519)}|${base64.encode(uak)}';
+    final memo = _mirroredPeerKeys[senderDeviceId];
+    if (memo != null &&
+        memo.$1 == fingerprint &&
+        DateTime.now().difference(memo.$2) < _mirrorMemoTtl) {
+      return;
+    }
     try {
       await writePeerSealKeys(_secureStorage, senderDeviceId,
           x25519Pub: x25519, uak: uak);
+      _mirroredPeerKeys[senderDeviceId] = (fingerprint, DateTime.now());
     } catch (_) {/* best-effort mirror; never affects the receive path */}
   }
 
@@ -236,28 +257,28 @@ class SealedSender {
     _uakSharedWith.clear();
     _cachedMyUak = null;
     _commitmentReported = false;
+    _mirroredPeerKeys.clear();
   }
 
   // ── internals ───────────────────────────────────────────────────────────────
 
   /// Resolves a recipient DEVICE's X25519 pub for sealing, or null when unknown
-  /// or not cleared to seal (caller falls back to unsealed). Group members carry
-  /// per-device x25519 directly (not capability-gated); 1:1 peer + own devices
-  /// are capability-gated (only seal to a device that advertised sealed-receive,
+  /// or not cleared to seal (caller falls back to unsealed). Group members' keys
+  /// come from the server directory, never the stored member row (and are not
+  /// capability-gated); 1:1 peer + own devices are capability-gated (only seal to a device that advertised sealed-receive,
   /// warming the caches once per device on a miss).
   Future<List<int>?> _resolveRecipientX25519(
       String accountId, String deviceId, String conversationId) async {
+    final convo = _conversation(conversationId);
+    for (final m in convo?.members ?? const <GroupMember>[]) {
+      if (m.deviceId != deviceId) continue;
+      // A wrong key loses the message for good; unsealed only loses privacy.
+      final key = await _groupMemberKey(m);
+      return key.length == 32 ? key : null;
+    }
     final cached = _sealX25519Cache[deviceId];
     if (cached != null) return cached;
-    final convo = _conversation(conversationId);
     if (convo == null) return null;
-
-    for (final m in convo.members) {
-      if (m.deviceId == deviceId && m.x25519PubKey.length == 32) {
-        _sealX25519Cache[deviceId] = m.x25519PubKey;
-        return m.x25519PubKey;
-      }
-    }
 
     if (!_deviceSupportsSealed(convo, deviceId) &&
         _sealCapWarmed.add(deviceId)) {

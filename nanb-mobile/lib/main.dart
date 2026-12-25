@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show BrowserContextMenu;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,17 +10,25 @@ import 'dart:convert';
 
 import 'app/app.dart';
 import 'app/providers.dart';
+import 'app/web_emoji_font.dart';
 import 'app/router.dart';
+import 'app/single_tab_gate.dart';
+import 'core/platform/tab_lock_factory.dart';
 import 'core/crypto/crypto_bridge_dart.dart';
 import 'core/crypto/sealed_inner.dart';
 import 'core/network/api_client_dio.dart';
+import 'core/network/connection_prewarmer.dart';
+import 'core/network/startup_timeline.dart';
 import 'core/network/tor/tor_engine_channel.dart';
+import 'core/push/call_native.dart';
 import 'core/push/fcm_activator.dart';
 import 'core/push/fcm_background_handler.dart';
 import 'core/push/handled_envelope_log.dart';
 import 'core/push/local_notifications.dart';
 import 'core/push/sealed_delivered_receipt.dart';
 import 'core/push/wakeup_payload.dart';
+import 'core/platform/persistent_storage.dart';
+import 'core/secure_storage/secure_storage_factory.dart';
 import 'core/secure_storage/secure_storage_impl.dart';
 import 'features/chat/conversations_notifier.dart';
 import 'features/onboarding/session_repository.dart';
@@ -71,6 +80,7 @@ class _ApiDeliveryReceiptBeacon implements DeliveryReceiptBeacon {
 const bool _diagLogging = bool.fromEnvironment('NANB_DIAG');
 
 Future<void> main() async {
+  StartupTimeline.begin();
   WidgetsFlutterBinding.ensureInitialized();
   // Privacy: in RELEASE builds, suppress all console/logcat output. Diagnostic
   // logs across the app carry who-talks-to-whom metadata (conversation/device
@@ -91,6 +101,11 @@ Future<void> main() async {
   // `_warmTorForCall`). Fire-and-forget; gated inside on a logged-in session and
   // built-in Tor being the active transport.
   unawaited(_warmTorOnColdStart());
+// Web only: pull in the colour-emoji font in the background (no-op elsewhere).
+unawaited(loadWebEmojiFont());
+// Web only: right-click on a message opens the app's own actions (react / reply /
+// forward), so the browser's context menu must not appear over it.
+if (kIsWeb) unawaited(BrowserContextMenu.disableContextMenu());
   // Privacy gate: only touch Firebase/FCM when the user has push enabled.
   // Disabled means the app must NOT initialize FCM at all — otherwise the OS
   // push service still registers the device with Google/Apple (real IP + token,
@@ -104,53 +119,88 @@ Future<void> main() async {
   // silent content-available wakeup that drives the SAME background isolate
   // handler as Android. Without the plist `[FIRApp configure]` would crash, so
   // the build wires it in (CI injects it from a secret) before this runs.
+  // Independent secure-storage reads run in PARALLEL (each is a Keystore /
+  // Keychain round-trip): the prefs load and the cheap "is there a session"
+  // flag. Firebase init (below) only needs the prefs, so it overlaps the
+  // session read instead of queueing behind it.
+  final sessionExistsFuture = _readSessionExists();
   var fcmEnabled = false;
   try {
-    final prefs = await AppPreferencesRepository(SecureStorageImpl()).load();
+    final prefs = await AppPreferencesRepository(createSecureStorage()).load();
     fcmEnabled = prefs.pushOverFcmEnabled;
     // Hand the already-loaded prefs to the provider so it hydrates synchronously
     // on first build — the transport (Tor vs clearnet) is then known before the
     // first connection, so a Tor user connects ONCE over Tor instead of
     // connecting clearnet, loading prefs, then reconnecting.
     bootstrapAppPreferences = prefs;
+    // Warm DNS / TLS / the CDN's path to the server while the rest of startup
+    // runs, so the WebSocket handshake a moment later is not the cold one. Never
+    // when Tor carries the traffic (see ConnectionPrewarmer).
+    final torActive = (kBuiltInTorEnabled && prefs.builtInTorEnabled) ||
+        (kInAppTorRoutingEnabled && prefs.useTor);
+    if (!kIsWeb &&
+        ConnectionPrewarmer.isEligible(
+            torActive: torActive, baseUrl: prefs.serverUrl)) {
+      unawaited(ConnectionPrewarmer.warm(prefs.serverUrl));
+    }
   } catch (_) {/* default to disabled; provider falls back to async load() */}
   // Let a mid-session opt-in (first-launch prompt / Settings → Privacy) bring
   // Firebase up without an app restart. Assigned even when push is off this
   // launch, so the opt-in flow can activate it on demand.
   fcmRuntimeActivator = initFirebasePush;
-  if (fcmEnabled) {
-    try {
-      await initFirebasePush();
-    } catch (_) {
-      // Firebase init failed (placeholder google-services.json, no Play Services,
-      // or no network at boot). The app boots without push wakeups; the
-      // PushTokenProvider returns null and the registrar silently skips.
-    }
-  }
+  // Firebase init deliberately stays BEFORE runApp: providers built on the first
+  // frame (PushTokenProviderFcm, the permission seam) touch FirebaseMessaging and
+  // fall back to a permanent Stub if Firebase isn't up yet, silently killing push.
+  // It only overlaps the session read now.
+  final firebaseFuture = fcmEnabled ? _initFirebaseSafely() : Future<void>.value();
+  // Web: ask the browser not to evict the stored session/keys.
+  unawaited(requestPersistentStorage());
   // Pick the initial route from a cached flag so a returning user opens
   // straight onto a neutral splash → chat list, instead of flashing the
-  // signed-out welcome screen while the session + native MLS store load. One
-  // cheap key read; defaults to welcome on any error.
-  var initialLocation = Routes.welcome;
-  try {
-    if (await SessionRepository(SecureStorageImpl()).exists()) {
-      initialLocation = Routes.resuming;
-    }
-  } catch (_) {/* default to welcome */}
+  // signed-out welcome screen while the session + native MLS store load.
+  final initialLocation =
+      (await sessionExistsFuture) ? Routes.resuming : Routes.welcome;
+  await firebaseFuture;
+  StartupTimeline.mark('prefs+firebase+session read done');
 
   // In release, run under a Zone that drops bare `print()` too, so no
   // diagnostic line (many carry conversation/device ids) reaches logcat on a
   // shipped device. Debug builds print normally.
   if (kReleaseMode && !_diagLogging) {
     runZoned(
-      () => runApp(ProviderScope(child: NanbApp(initialLocation: initialLocation))),
+      () => runApp(_root(initialLocation)),
       zoneSpecification: ZoneSpecification(
         print: (self, parent, zone, line) {/* swallowed in release */},
       ),
     );
   } else {
-    runApp(ProviderScope(child: NanbApp(initialLocation: initialLocation)));
+    runApp(_root(initialLocation));
   }
+}
+
+/// The app, started only in the one active tab on the web (see [SingleTabGate]).
+Widget _root(String initialLocation) => SingleTabGate(
+      lock: createTabLock(),
+      child: ProviderScope(child: NanbApp(initialLocation: initialLocation)),
+    );
+
+/// Cached "a session exists" flag; defaults to false (welcome) on any error.
+Future<bool> _readSessionExists() async {
+  try {
+    return await SessionRepository(createSecureStorage()).exists();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// [initFirebasePush] that never throws: a failed init (placeholder
+/// google-services.json, no Play Services, or no network at boot) just boots the
+/// app without push wakeups; the PushTokenProvider returns null and the
+/// registrar silently skips.
+Future<void> _initFirebaseSafely() async {
+  try {
+    await initFirebasePush();
+  } catch (_) {}
 }
 
 /// Initializes Firebase Cloud Messaging for the FOREGROUND isolate: brings up
@@ -265,6 +315,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       beacon: const _ApiDeliveryReceiptBeacon(),
       effectiveConversationId: effectiveConvId,
       warmTransport: () => _warmTorForCall(storage),
+      cancelCallRing: CallNative.cancelIncomingCall,
     );
   } catch (_) {/* see above */}
 }

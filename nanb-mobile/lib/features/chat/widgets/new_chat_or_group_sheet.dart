@@ -3,6 +3,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app/design_tokens.dart';
 import '../../../app/router.dart';
+import '../../../app/widgets/app_icon.dart';
+import '../../../app/widgets/app_sheet.dart';
 
 /// Bottom sheet shown when the FAB on `ChatListScreen` is tapped (Plan C
 /// §10.2). Offers two creation entry points: a regular 1:1 chat or a new
@@ -15,62 +17,64 @@ class NewChatOrGroupSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = DesignTokens.of(context);
-    return SafeArea(
-      child: Container(
-        decoration: BoxDecoration(
-          color: t.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-          border: Border(top: BorderSide(color: t.border)),
-        ),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _row(
-              context,
-              icon: Icons.chat_bubble_outline,
-              label: 'New chat',
-              onTap: () {
-                Navigator.of(context).pop();
-                context.push(Routes.newChat);
-              },
-            ),
-            _row(
-              context,
-              icon: Icons.group_outlined,
-              label: 'New group',
-              onTap: () {
-                Navigator.of(context).pop();
-                context.push(newGroupRoute);
-              },
-            ),
-          ],
-        ),
+    return AppSheet(
+      title: 'Create',
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _row(
+            context,
+            icon: 'chats',
+            label: 'New chat',
+            onTap: () {
+              Navigator.of(context).pop();
+              context.push(Routes.newChat);
+            },
+          ),
+          const SizedBox(height: 8),
+          _row(
+            context,
+            icon: 'users',
+            label: 'New group',
+            onTap: () {
+              Navigator.of(context).pop();
+              context.push(newGroupRoute);
+            },
+          ),
+        ],
       ),
     );
   }
 
   Widget _row(
     BuildContext context, {
-    required IconData icon,
+    required String icon,
     required String label,
     required VoidCallback onTap,
   }) {
     final t = DesignTokens.of(context);
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Icon(icon, size: 22, color: t.text),
-            const SizedBox(width: 14),
-            Text(
-              label,
-              style: TextStyle(fontSize: 15, color: t.text),
-            ),
-          ],
+    return Material(
+      color: t.surfaceAlt,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              AppIcon(icon, size: 24, color: t.accent),
+              const SizedBox(width: 12),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: t.text,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

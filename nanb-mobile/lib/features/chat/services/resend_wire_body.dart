@@ -1,6 +1,7 @@
 import '../media_pipeline.dart';
 import '../models/chat_message.dart';
 import '../models/client_msg_id_header.dart';
+import '../models/extension_header.dart';
 import '../models/forward_marker.dart';
 import '../models/message_kind.dart';
 import '../models/reply_ref.dart';
@@ -22,8 +23,8 @@ String? buildResendWireBody(ChatMessage message, {required DateTime now}) {
   if (message.forwarded) body = '${ForwardMarker.prefix}$body';
   final replyId = message.replyToEnvelopeId;
   if (replyId != null) {
-    body = ReplyRef(
-          envelopeId: replyId,
+    body = ReplyRef.fromStored(
+          replyId,
           sender: message.replyToSender ?? '',
           preview: message.replyToPreview ?? '',
         ).encodePrefix() +
@@ -36,6 +37,8 @@ String? buildResendWireBody(ChatMessage message, {required DateTime now}) {
     if (remaining <= 0) return null;
     body = TtlHeader(remaining).encodePrefix() + body;
   }
+  final topicId = message.topicId;
+  if (topicId != null) body = ExtensionHeader.encodeTopic(topicId) + body;
   return ClientMsgIdHeader(clientMsgId).encodePrefix() + body;
 }
 

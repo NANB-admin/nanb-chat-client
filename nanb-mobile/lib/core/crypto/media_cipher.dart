@@ -1,7 +1,8 @@
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+
+import 'off_ui_thread.dart';
 
 /// AES-256-GCM symmetric encryption for media bytes (images, voice notes,
 /// files). Each media object gets a fresh random key + nonce — the key is
@@ -26,7 +27,7 @@ class MediaCipher {
     // captured inputs (all `List<int>`) and the returned wire bytes cross the
     // isolate boundary by copy; `_aead` is a static, so it lazily re-inits on
     // the spawned isolate rather than being captured.
-    final wire = await Isolate.run(() async {
+    final wire = await runOffUiThread(() async {
       final box = await _aead.encrypt(
         plaintext,
         secretKey: SecretKey(key),
@@ -36,6 +37,28 @@ class MediaCipher {
     });
     return MediaEncryptResult(ciphertext: wire, key: key);
   }
+
+  /// Encrypt `plaintext` under an EXISTING 256-bit [key] with a fresh random
+  /// nonce, returning only the wire blob. Used by chunked media, where every
+  /// chunk (and the manifest) of one object shares a key; the per-blob random
+  /// nonce keeps each GCM encryption distinct.
+  static Future<List<int>> encryptWithKey(
+    List<int> plaintext,
+    List<int> key,
+  ) async {
+    final nonce = _randomBytes(12);
+    return runOffUiThread(() async {
+      final box = await _aead.encrypt(
+        plaintext,
+        secretKey: SecretKey(key),
+        nonce: nonce,
+      );
+      return <int>[...nonce, ...box.cipherText, ...box.mac.bytes];
+    });
+  }
+
+  /// A fresh random 256-bit media key.
+  static List<int> newKey() => _randomBytes(32);
 
   /// Decrypt a media wire blob using the per-media key. Throws on tag
   /// mismatch (tampered or wrong key) or `FormatException` if the blob is
@@ -53,7 +76,7 @@ class MediaCipher {
     final macBytes = ciphertext.sublist(macStart);
     // Authenticate + decrypt off the UI isolate (see `encrypt`). A tag
     // mismatch throws inside the isolate and re-throws on this isolate.
-    return Isolate.run(() async {
+    return runOffUiThread(() async {
       final box = SecretBox(cipher, nonce: nonce, mac: Mac(macBytes));
       final pt = await _aead.decrypt(box, secretKey: SecretKey(key));
       return List<int>.from(pt);
@@ -65,7 +88,7 @@ class MediaCipher {
   /// in the chat message; the receiver re-hashes after decrypt + compares.
   static Future<List<int>> sha256(List<int> bytes) async {
     // SHA-256 over the full media bytes off the UI isolate (see `encrypt`).
-    return Isolate.run(() async {
+    return runOffUiThread(() async {
       final hash = await Sha256().hash(bytes);
       return List<int>.from(hash.bytes);
     });

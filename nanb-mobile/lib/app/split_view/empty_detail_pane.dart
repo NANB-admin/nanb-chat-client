@@ -9,7 +9,8 @@ class EmptyDetailPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DesignTokens.of(context);
-    return ColoredBox(
+    // Material, not a bare colour box: without it Flutter underlines the text.
+    return Material(
       color: t.bg,
       child: Center(
         child: Column(

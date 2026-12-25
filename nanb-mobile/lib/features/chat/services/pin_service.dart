@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../models/message_control.dart';
+import 'control_target_resolver.dart';
 import 'notifier_service_host.dart';
 
 /// Owns the conversation's single shared pinned message: set/clear it (applied
@@ -24,8 +25,12 @@ class PinService {
     if (changed != true) return;
     // On a clear, the control names the id being removed so a peer/sibling only
     // clears if it still matches; on a set, the new id.
+    final targetId = envelopeId ?? previous ?? '';
+    final target = await ControlTargetResolver(_host)
+        .find(conversationId, envelopeId: targetId);
     final control = MessageControl.pin(
-      targetEnvelopeId: envelopeId ?? previous ?? '',
+      targetEnvelopeId: targetId,
+      targetCid: target?.clientMsgId,
       remove: envelopeId == null,
     ).encode();
     unawaited(_host.sendControl(conversationId, control));

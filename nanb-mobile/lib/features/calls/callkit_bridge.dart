@@ -66,6 +66,8 @@ class CallKitBridge {
   Future<void> start() async {
     _subs.add(_channel.incomingCalls
         .listen((p) => _enqueue(() => _onIncomingCall(p))));
+    _subs.add(_channel.cancels
+        .listen((p) => _enqueue(() => _onCallCancelled(p))));
     _subs.add(_channel.answers.listen((_) => _enqueue(() async => _onAnswer())));
     _subs.add(_channel.ends.listen((_) => _enqueue(() async => _onEnd())));
     // Attaches the handler AND replays anything buffered before this engine
@@ -95,6 +97,17 @@ class CallKitBridge {
       callerName: caller,
     );
     await _channel.updateCaller(caller);
+  }
+
+  /// A "stop ringing" push. The native side has already satisfied iOS (it
+  /// reported and ended a throwaway call) and left the real ring alone, so the
+  /// decision is ours: stop it only if it is still ringing for this conversation
+  /// — never an answered call — and then take the system call UI down.
+  Future<void> _onCallCancelled(Map<String, String> payload) async {
+    final conversationId = await _resolveConversationId(payload);
+    if (conversationId == null || conversationId.isEmpty) return;
+    final stopped = await _controller().cancelFromPush(conversationId);
+    if (stopped) await _dismissSystemCall();
   }
 
   void _onAnswer() {

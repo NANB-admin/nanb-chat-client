@@ -24,7 +24,9 @@ import Foundation
 /// keys off (`not found`, `duplicate`, `epoch`, `stale`, `orphan`, …).
 ///
 /// Mapping intent (must stay aligned with Android):
-///   duplicate / wrong-epoch / stale / too-old / self-commit / rejected
+///   duplicate-message                             -> mls_duplicate_message
+///   buffered-future-message                       -> mls_buffered_future
+///   wrong-epoch / stale / too-old / self-commit / rejected
 ///                                              -> mls_decrypt_failed
 ///   orphan-welcome                                -> mls_orphan_welcome
 ///   conversation-already-exists                   -> mls_invalid_argument
@@ -79,7 +81,19 @@ extension FlutterError {
     // Android hit exactly this and fixed it (MlsExceptions.kt) by matching
     // "find conversation" and "unknown conversation" too; this mirror was never
     // updated. Keep the two lists in lockstep.
-    if has("not found", "find conversation", "unknown conversation",
+    //
+    // DuplicateMessage / BufferedFutureMessage are payload-less cases, so the
+    // description carries only the case name (e.g.
+    // `Mls(mlsError: WireCoreCryptoUniffi.MlsError.BufferedFutureMessage)`).
+    // They are checked FIRST and get their own codes (Android does the same):
+    // a duplicate is a benign redelivery, and a buffered-future message is not
+    // lost - its plaintext comes back in the later Commit's `buffered` list.
+    // Neither may be read as group split-brain (mls_decrypt_failed).
+    if has("bufferedfuturemessage", "buffered future") {
+      code = "mls_buffered_future"
+    } else if has("duplicatemessage", "duplicate message") {
+      code = "mls_duplicate_message"
+    } else if has("not found", "find conversation", "unknown conversation",
            "unknown group", "no such conversation") {
       code = "mls_unknown_group"
     } else if has("duplicate", "wrong epoch", "stale commit",

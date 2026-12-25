@@ -14,4 +14,7 @@ enum ChatPattern {
 
   /// Twinkling four-point stars and specks.
   stars,
+
+  /// Tiny dots on a regular grid.
+  microDots,
 }

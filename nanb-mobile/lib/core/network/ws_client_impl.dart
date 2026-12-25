@@ -5,6 +5,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/envelope.dart';
 import 'connection_log.dart';
+import 'startup_timeline.dart';
 import 'socks_proxy.dart';
 import 'ws_client.dart';
 import 'ws_transport.dart';
@@ -66,11 +67,13 @@ class WsClientImpl implements WsClient {
     // a browser exchanges it for a one-time ticket first. Handshake failures
     // throw from here so the supervisor's backoff loop sees them.
     final url = Uri.parse('$baseUrl/ws');
+    StartupTimeline.mark('ws: opening socket');
     final conn = await _transport.open(url: url, jwt: jwt);
     final ch = conn.channel;
     _channel = ch;
     _onTransportClose = conn.onClose;
     ConnectionLog.instance.add('ws up');
+    StartupTimeline.mark('ws: socket up');
     _sub = ch.stream.listen(
       (raw) {
         try {

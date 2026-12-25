@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../../core/models/incoming_share.dart';
 import '../../core/network/connection_state.dart' as conn;
 import 'conversations_notifier.dart';
@@ -109,6 +109,10 @@ class _ShareTargetScreenState extends ConsumerState<ShareTargetScreen> {
         return;
       }
       final partial = reached.any((id) => perConversation[id]! < expected);
+      for (final id in reached) {
+        notifier.topics
+            .showNewMessage(id, notifier.topics.topicForNewMessage(id));
+      }
       // One recipient: land in that thread — the share sheet's implicit promise
       // is "this is now a message in that chat". Several: the chat list.
       if (ids.length == 1) {
@@ -224,12 +228,12 @@ class _ShareTargetScreenState extends ConsumerState<ShareTargetScreen> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: TextField(
               controller: _filter,
-              style: monoStyle(fontSize: 13, color: t.text),
+              style: interStyle(fontSize: 13, color: t.text),
               decoration: InputDecoration(
                 isDense: true,
                 prefixIcon: Icon(Icons.search, size: 18, color: t.textFaint),
                 hintText: 'Search chats',
-                hintStyle: monoStyle(fontSize: 13, color: t.textFaint),
+                hintStyle: interStyle(fontSize: 13, color: t.textFaint),
                 border: const OutlineInputBorder(),
               ),
             ),
@@ -250,7 +254,7 @@ class _ShareTargetScreenState extends ConsumerState<ShareTargetScreen> {
                                   ? 'No conversations to share to yet.'
                                   : 'No chats match that search.',
                               style:
-                                  monoStyle(fontSize: 13, color: t.textMuted),
+                                  interStyle(fontSize: 13, color: t.textMuted),
                               textAlign: TextAlign.center,
                             ),
                     ),
@@ -313,7 +317,7 @@ class _SharePreview extends StatelessWidget {
         children: [
           Text(
             'SHARING',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 10,
               color: tokens.textFaint,
               letterSpacing: 1,
@@ -324,7 +328,7 @@ class _SharePreview extends StatelessWidget {
             parts.join(' · '),
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
-            style: monoStyle(fontSize: 12, color: tokens.textMuted),
+            style: interStyle(fontSize: 12, color: tokens.textMuted),
           ),
         ],
       ),

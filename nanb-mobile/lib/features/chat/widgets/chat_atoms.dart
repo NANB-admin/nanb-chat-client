@@ -1,9 +1,16 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
 
-/// "TODAY" / day separator line (translated from `DaySep`).
+const TextStyle _pillText =
+    TextStyle(fontSize: 12, height: 16 / 12, fontWeight: FontWeight.w500);
+
+BoxDecoration _pill(DesignTokens t) => BoxDecoration(
+      color: t.surface.withValues(alpha: 0.88),
+      borderRadius: BorderRadius.circular(12),
+    );
+
+/// "Today" / day pill between messages.
 class DaySeparator extends StatelessWidget {
   const DaySeparator({super.key, required this.label});
   final String label;
@@ -12,29 +19,19 @@ class DaySeparator extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = DesignTokens.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          Expanded(child: Container(height: 1, color: t.border)),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Text(
-              label.toUpperCase(),
-              style: monoStyle(
-                fontSize: 10,
-                color: t.textFaint,
-                letterSpacing: 1,
-              ),
-            ),
-          ),
-          Expanded(child: Container(height: 1, color: t.border)),
-        ],
+      padding: const EdgeInsets.only(top: 12),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: _pill(t),
+          child: Text(label, style: _pillText.copyWith(color: t.textMuted)),
+        ),
       ),
     );
   }
 }
 
-/// In-chat system line (translated from `SystemLine`). Pill-shaped.
+/// In-chat system line (join / leave / rename). Pill-shaped.
 class SystemLine extends StatelessWidget {
   const SystemLine({super.key, required this.text, this.icon});
   final String text;
@@ -45,12 +42,8 @@ class SystemLine extends StatelessWidget {
     final t = DesignTokens.of(context);
     return Center(
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: t.surfaceAlt,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: t.border),
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: _pill(t),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -61,11 +54,8 @@ class SystemLine extends StatelessWidget {
             Flexible(
               child: Text(
                 text,
-                style: monoStyle(
-                  fontSize: 10.5,
-                  color: t.textMuted,
-                  letterSpacing: 0.3,
-                ),
+                textAlign: TextAlign.center,
+                style: _pillText.copyWith(color: t.textMuted),
               ),
             ),
           ],

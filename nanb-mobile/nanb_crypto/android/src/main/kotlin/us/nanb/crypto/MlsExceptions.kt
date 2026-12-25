@@ -9,7 +9,8 @@ import com.wire.crypto.MlsException
  * side expects (see lib/core/crypto/mls_exceptions.dart).
  *
  * Mapping per the API survey §5:
- *   CoreCryptoException.Mls(MlsException.DuplicateMessage)    -> mls_decrypt_failed
+ *   CoreCryptoException.Mls(MlsException.DuplicateMessage)    -> mls_duplicate_message
+ *   CoreCryptoException.Mls(MlsException.BufferedFutureMessage) -> mls_buffered_future
  *   CoreCryptoException.Mls(MlsException.WrongEpoch)          -> mls_decrypt_failed
  *   CoreCryptoException.Mls(MlsException.StaleCommit)         -> mls_decrypt_failed
  *   CoreCryptoException.Mls(MlsException.MessageEpochTooOld)  -> mls_decrypt_failed
@@ -28,7 +29,11 @@ internal fun MethodChannel.Result.errorFor(e: Throwable) {
     val (code, msg) = when (e) {
         is CoreCryptoException.Mls -> {
             when (val mls = e.mlsError) {
-                is MlsException.DuplicateMessage,
+                // Already processed (a redelivery) - benign, NOT a group split.
+                is MlsException.DuplicateMessage -> "mls_duplicate_message" to (mls.message ?: mls.javaClass.simpleName)
+                // Arrived before the Commit creating its epoch; CoreCrypto stored
+                // it and returns its plaintext in that Commit's bufferedMessages.
+                is MlsException.BufferedFutureMessage -> "mls_buffered_future" to (mls.message ?: mls.javaClass.simpleName)
                 is MlsException.WrongEpoch,
                 is MlsException.StaleCommit,
                 is MlsException.MessageEpochTooOld,

@@ -55,11 +55,17 @@ ResponseBody _jsonResponse(int statusCode, Map<String, dynamic> body) {
   );
 }
 
-ApiClientDio _buildClient(_FakeAdapter adapter, {bool onTor = false}) {
+ApiClientDio _buildClient(_FakeAdapter adapter,
+    {bool onTor = false, bool? streamMedia, bool? serverUpload}) {
   final dio = Dio(BaseOptions(baseUrl: 'http://test.example'));
   dio.httpClientAdapter = adapter;
   final client =
-      ApiClientDio(baseUrl: 'http://test.example', dio: dio, onTor: onTor);
+      ApiClientDio(
+        baseUrl: 'http://test.example',
+        dio: dio,
+        onTor: onTor,
+        streamMedia: streamMedia,
+        serverUpload: serverUpload);
   // Authed endpoints now REFUSE to go out without a bearer (see the
   // `no_session` guard in ApiClientDio._authHeaders), so give every client the
   // token a real post-login client would carry. Tests that care about the
@@ -180,6 +186,86 @@ void main() {
       expect(req.path, 'https://cdn.example/media/m-1?sig=abc');
       // Presigned URLs carry their own auth — no bearer token leaks to the CDN.
       expect(req.headers.containsKey('Authorization'), isFalse);
+    });
+
+    test('server upload (the web build): init asks for our own upload endpoint', () async {
+      final adapter = _FakeAdapter((opts) => _jsonResponse(201, {
+            'media_id': 'm-1',
+            'upload_url': '/media/upload?media_id=m-1',
+            'upload_expiry': '2026-05-07T12:15:00Z',
+          }));
+      final api = _buildClient(adapter, serverUpload: true);
+
+      final init = await api.initMediaUpload(
+        sha256: List<int>.filled(32, 0),
+        sizeBytes: 6,
+        mimeType: 'image/png',
+      );
+
+      expect(init.uploadUrl, '/media/upload?media_id=m-1');
+      expect((adapter.requests.single.data as Map)['server_upload'], true);
+    });
+
+    test('native upload does not ask for a server upload', () async {
+      final adapter = _FakeAdapter((opts) => _jsonResponse(201, {
+            'media_id': 'm-1',
+            'upload_url': 'https://s3.example/put',
+            'upload_expiry': '2026-05-07T12:15:00Z',
+          }));
+      final api = _buildClient(adapter, serverUpload: false);
+
+      await api.initMediaUpload(
+        sha256: List<int>.filled(32, 0),
+        sizeBytes: 6,
+        mimeType: 'image/png',
+      );
+
+      expect((adapter.requests.single.data as Map).containsKey('server_upload'),
+          isFalse);
+    });
+
+    test('putBytesToUrl POSTs a server-upload pointer WITH the bearer header', () async {
+      final adapter = _FakeAdapter((opts) => _jsonResponse(204, const {}));
+      final api = _buildClient(adapter, serverUpload: true);
+      api.setBearerToken('jwt-token');
+
+      await api.putBytesToUrl(
+        url: '/media/upload?media_id=m-1',
+        bytes: const [1, 2, 3],
+        mimeType: 'image/png',
+      );
+
+      final req = adapter.requests.single;
+      expect(req.method, 'POST');
+      expect(req.path, '/media/upload?media_id=m-1');
+      expect(req.headers['Authorization'], 'Bearer jwt-token');
+      expect(req.contentType, 'application/octet-stream');
+    });
+
+    test('putBytesToUrl still PUTs a presigned S3 URL WITHOUT the bearer header', () async {
+      final adapter = _FakeAdapter((opts) => _jsonResponse(200, const {}));
+      final api = _buildClient(adapter, serverUpload: false);
+      api.setBearerToken('jwt-token');
+
+      await api.putBytesToUrl(
+        url: 'https://s3.example/put?sig=abc',
+        bytes: const [1, 2, 3],
+        mimeType: 'image/png',
+      );
+
+      final req = adapter.requests.single;
+      expect(req.method, 'PUT');
+      expect(req.headers.containsKey('Authorization'), isFalse);
+    });
+
+    test('streaming media off Tor (the web build): getMedia returns the /media/stream pointer', () async {
+      final adapter = _FakeAdapter((opts) => _jsonResponse(200, const {}));
+      final api = _buildClient(adapter, onTor: false, streamMedia: true);
+
+      final pointer = await api.getMedia('m-1');
+
+      expect(adapter.requests, isEmpty);
+      expect(pointer.downloadUrl, '/media/stream?media_id=m-1');
     });
 
     test('ON Tor: getMedia returns the /media/stream pointer WITHOUT calling /media/get', () async {

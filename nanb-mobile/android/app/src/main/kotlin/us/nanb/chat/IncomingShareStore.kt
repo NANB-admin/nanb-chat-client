@@ -46,7 +46,7 @@ object IncomingShareStore {
     @Suppress("DEPRECATION") // typed getParcelable* overloads are API 33+ only
     fun capture(intent: Intent?): Boolean {
         if (intent == null) return false
-        val uris: List<Uri> = when (intent.action) {
+        val rawUris: List<Uri> = when (intent.action) {
             Intent.ACTION_SEND ->
                 listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
             Intent.ACTION_SEND_MULTIPLE ->
@@ -54,6 +54,10 @@ object IncomingShareStore {
                     ?: emptyList()
             else -> return false
         }
+        // SECURITY: only content:// is accepted. A file:// stream would let a
+        // malicious sender make us read (and then send to a chat) any file the
+        // app can open, including its own private data directory.
+        val uris = rawUris.filter { isAcceptableScheme(it) }
         // EXTRA_TEXT only. Senders that also set EXTRA_SUBJECT (YouTube puts the
         // video title there, the URL in EXTRA_TEXT) would otherwise produce a
         // duplicated-looking message; the URL alone is what the user means to send.
@@ -104,6 +108,7 @@ object IncomingShareStore {
      * instead of being silently applied twice with different messages.
      */
     private fun copyToCache(context: Context, uri: Uri): Map<String, String>? {
+        if (!isAcceptableScheme(uri) || isOwnProvider(context, uri)) return null
         return try {
             val resolver = context.contentResolver
             val name = displayName(resolver, uri) ?: "shared-file"
@@ -125,6 +130,21 @@ object IncomingShareStore {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Only `content://` URIs may be read; `file://` and everything else is refused. */
+    private fun isAcceptableScheme(uri: Uri): Boolean =
+        uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)
+
+    /**
+     * True when [uri] is served by one of THIS app's own providers (authority
+     * under our package name): a crafted share must not make us copy files out
+     * of our private storage through our own FileProvider.
+     */
+    private fun isOwnProvider(context: Context, uri: Uri): Boolean {
+        val authority = uri.authority ?: return false
+        return authority == context.packageName ||
+            authority.startsWith(context.packageName + ".")
     }
 
     /** The sender-visible file name, via `OpenableColumns.DISPLAY_NAME`. */

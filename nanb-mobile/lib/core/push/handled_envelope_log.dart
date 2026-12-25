@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -28,7 +29,9 @@ class HandledEnvelopeLog {
   HandledEnvelopeLog({
     required SecureStorage storage,
     int maxEntries = _defaultMaxEntries,
+    Duration writeDelay = Duration.zero,
   })  : _storage = storage,
+        _writeDelay = writeDelay,
         _maxEntries = maxEntries;
 
   final SecureStorage _storage;
@@ -51,6 +54,22 @@ class HandledEnvelopeLog {
   Future<void>? _pendingWrite;
   bool _dirty = false;
 
+  /// Wait before persisting after a change; zero (the default) writes at once.
+  /// A catch-up acks one envelope at a time, and each write stores the whole
+  /// window through the keystore on a serial native thread, so N acks meant N
+  /// back-to-back writes that every other secure-storage call queued behind. A
+  /// short delay folds a burst into one write. Memory is always current, so only
+  /// a crash inside the window loses entries (one phantom banner, no message).
+  final Duration _writeDelay;
+  Timer? _writeTimer;
+
+  /// Persists any pending change now.
+  Future<void> flush() async {
+    _writeTimer?.cancel();
+    _writeTimer = null;
+    if (_dirty) await _flush();
+  }
+
   /// Records [envelopeIds] as consumed and mirrors the window for the isolate.
   /// Best-effort — a lost write costs one phantom banner, never a message.
   Future<void> record(Iterable<String> envelopeIds) async {
@@ -67,7 +86,14 @@ class HandledEnvelopeLog {
       _ids.removeFirst();
     }
     _dirty = true;
-    await _flush();
+    if (_writeDelay == Duration.zero) {
+      await _flush();
+      return;
+    }
+    _writeTimer ??= Timer(_writeDelay, () {
+      _writeTimer = null;
+      unawaited(_flush());
+    });
   }
 
   /// Reads the mirrored window. Called from the background isolate, which has

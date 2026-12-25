@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../features/chat/chat_list_screen.dart';
+import '../home/home_screen.dart';
 import 'empty_detail_pane.dart';
 import 'split_view_scope.dart';
 
@@ -13,6 +13,6 @@ class ChatListRoutePane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (SplitViewScope.isSplitOf(context)) return const EmptyDetailPane();
-    return const ChatListScreen();
+    return const HomeScreen();
   }
 }

@@ -1,21 +1,23 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:gal/gal.dart';
 
+import '../models/topic_view.dart';
+import '../thread_topics_controller.dart';
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import '../../../core/platform/browser_download.dart';
 import '../../../core/platform/ephemeral_clipboard.dart';
 import '../conversations_notifier.dart';
+import '../documents/document_parser.dart';
+import '../documents/document_viewer_screen.dart';
 import '../file_opener.dart';
 import '../media_file_opener.dart';
 import '../models/chat_message.dart';
+import '../services/gallery_saver.dart';
 import '../services/message_edit_service.dart';
 import '../services/sticker_marker.dart';
-import '../services/temp_media_store.dart';
 import '../models/conversation.dart';
 import '../models/conversation_kind.dart';
 import '../models/group_member.dart';
@@ -23,8 +25,11 @@ import '../models/message_kind.dart';
 import '../models/system_event.dart';
 import 'forward_sheet.dart';
 import 'chat_atoms.dart';
+import 'new_messages_divider.dart';
 import 'message_bubble.dart';
+import 'reply_preview.dart';
 import 'sender_name_label.dart';
+import 'swipe_to_reply.dart';
 import 'message_info_sheet.dart';
 import 'message_bubble_file.dart';
 import 'reaction_chips.dart';
@@ -53,6 +58,11 @@ class _DaySeparatorRow extends _ThreadRow {
   final String label;
 }
 
+/// The "New messages" rule above the first message that was unread on opening.
+class _NewMessagesRow extends _ThreadRow {
+  const _NewMessagesRow();
+}
+
 /// A system event rendered as a centered pill (join/leave/rename …). The event
 /// is decoded to its display text once, here, rather than per scroll frame.
 class _SystemRow extends _ThreadRow {
@@ -64,8 +74,16 @@ class _SystemRow extends _ThreadRow {
 /// A text/media message bubble. [senderLabel] is precomputed for group threads
 /// (only at the first bubble of a same-sender run); it is null otherwise.
 class _MessageRow extends _ThreadRow {
-  const _MessageRow(this.message, this.senderLabel, this.senderKey);
+  const _MessageRow(
+    this.message,
+    this.senderLabel,
+    this.senderKey, {
+    required this.startsRun,
+  });
   final ChatMessage message;
+
+  /// First of one sender's consecutive bubbles, set further from the one above.
+  final bool startsRun;
   final String? senderLabel;
 
   /// Stable identity (account id, else device id) the sender's color derives
@@ -96,7 +114,19 @@ class MessagesList extends StatefulWidget {
     this.onJumpToMessageId,
     this.peerTyping = false,
     this.onEdit,
+    this.topics,
+    this.onMove,
+    this.firstUnreadId,
   });
+
+  /// Envelope id the "New messages" divider goes before. Null → no divider.
+  final String? firstUnreadId;
+
+  /// Topic labels, selection and moving. Null hides them (search results).
+  final ThreadTopicsController? topics;
+
+  /// Invoked when the user picks "Move to topic" on a message.
+  final ValueChanged<ChatMessage>? onMove;
   final List<ChatMessage> messages;
   final bool hasMoreOlderMessages;
   final ScrollController scrollController;
@@ -151,6 +181,7 @@ class _MessagesListState extends State<MessagesList> {
   List<ChatMessage>? _builtFromMessages;
   List<GroupMember>? _builtFromMembers;
   bool? _builtFromIsGroup;
+  String? _builtFromFirstUnreadId;
 
   bool get _searching => widget.onTapMessage != null;
 
@@ -169,13 +200,20 @@ class _MessagesListState extends State<MessagesList> {
   void _rebuildRowsIfNeeded() {
     if (identical(_builtFromMessages, widget.messages) &&
         identical(_builtFromMembers, widget.members) &&
-        _builtFromIsGroup == widget.isGroup) {
+        _builtFromIsGroup == widget.isGroup &&
+        _builtFromFirstUnreadId == widget.firstUnreadId) {
       return;
     }
     _builtFromMessages = widget.messages;
     _builtFromMembers = widget.members;
     _builtFromIsGroup = widget.isGroup;
-    _rows = _buildRows(widget.messages, widget.isGroup, widget.members);
+    _builtFromFirstUnreadId = widget.firstUnreadId;
+    _rows = _buildRows(
+      widget.messages,
+      widget.isGroup,
+      widget.members,
+      widget.firstUnreadId,
+    );
   }
 
   /// Walk the message set once, oldest → newest, emitting the flat row model:
@@ -186,6 +224,7 @@ class _MessagesListState extends State<MessagesList> {
     List<ChatMessage> messages,
     bool isGroup,
     List<GroupMember> members,
+    String? firstUnreadId,
   ) {
     // O(1) sender lookup, built once per message set rather than a per-bubble
     // `members.firstWhere`. First match wins, matching the old lookup.
@@ -220,6 +259,14 @@ class _MessagesListState extends State<MessagesList> {
         lastDay = day;
       }
 
+      final unreadStartsHere =
+          firstUnreadId != null && m.envelopeId == firstUnreadId;
+      if (unreadStartsHere) rows.add(const _NewMessagesRow());
+      final above = rows.isEmpty ? null : rows.last;
+      final startsRun = above is! _MessageRow ||
+          above.message.mine != m.mine ||
+          (!m.mine && above.message.senderDeviceId != m.senderDeviceId);
+
       // 3. Compute sender label for group thread, with run-grouping.
       String? senderLabel;
       String? senderKey;
@@ -235,7 +282,7 @@ class _MessagesListState extends State<MessagesList> {
         }
       }
 
-      rows.add(_MessageRow(m, senderLabel, senderKey));
+      rows.add(_MessageRow(m, senderLabel, senderKey, startsRun: startsRun));
     }
     return rows;
   }
@@ -254,7 +301,7 @@ class _MessagesListState extends State<MessagesList> {
             child: Text(
               hasQuery ? 'No messages match.' : 'Type to search this chat.',
               textAlign: TextAlign.center,
-              style: monoStyle(fontSize: 12, color: t.textMuted),
+              style: TextStyle(fontSize: 12, color: t.textMuted),
             ),
           ),
         );
@@ -270,7 +317,7 @@ class _MessagesListState extends State<MessagesList> {
               Text(
                 'Encrypted with end-to-end keys generated on this device.',
                 textAlign: TextAlign.center,
-                style: monoStyle(fontSize: 11, color: t.textMuted),
+                style: TextStyle(fontSize: 11, color: t.textMuted),
               ),
               const SizedBox(height: 8),
               Text(
@@ -315,7 +362,7 @@ class _MessagesListState extends State<MessagesList> {
       // keyboard was to leave the thread. Swiping the messages now closes it
       // (the iMessage/WhatsApp gesture).
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.all(16),
       itemCount: itemCount,
       itemBuilder: (context, index) {
         if (showLoadOlder && index == itemCount - 1) {
@@ -342,29 +389,22 @@ class _MessagesListState extends State<MessagesList> {
   Widget _buildRow(BuildContext context, _ThreadRow row) {
     switch (row) {
       case _DaySeparatorRow():
-        // The separator carries the 4px gap the old flat list emitted as a
-        // trailing SizedBox — same vertical layout, one list item.
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DaySeparator(label: row.label),
-            const SizedBox(height: 4),
-          ],
-        );
+        return DaySeparator(label: row.label);
+      case _NewMessagesRow():
+        return const NewMessagesDivider();
       case _SystemRow():
         return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
+          padding: const EdgeInsets.only(top: 12),
           child: SystemLine(text: row.text),
         );
       case _MessageRow():
-        return _buildMessageRow(
-            context, row.message, row.senderLabel, row.senderKey);
+        return _buildMessageRow(context, row);
     }
   }
 
   /// Builds a single text/media bubble row: the bubble itself, the forwarded
   /// marker, media status overlay, reaction chips, the flash/key wrapper, and
-  /// the swipe-to-reply Dismissible. Only invoked for on-screen rows.
+  /// the swipe-to-reply wrapper. Only invoked for on-screen rows.
   /// Tap handler for [m]'s quoted-reply chip, or null when there's nothing to
   /// jump to (not a reply, or jumping is disabled, e.g. in search results).
   VoidCallback? _replyJumpFor(ChatMessage m) {
@@ -374,12 +414,11 @@ class _MessagesListState extends State<MessagesList> {
     return () => jump(target);
   }
 
-  Widget _buildMessageRow(
-    BuildContext context,
-    ChatMessage m,
-    String? senderLabel,
-    String? senderKey,
-  ) {
+  Widget _buildMessageRow(BuildContext context, _MessageRow row) {
+    final m = row.message;
+    final senderLabel = row.senderLabel;
+    final senderKey = row.senderKey;
+    final isSticker = StickerMarker.isSticker(m);
     final t = widget.t;
     final senderColor = senderKey == null
         ? null
@@ -394,8 +433,12 @@ class _MessagesListState extends State<MessagesList> {
         onOpen: _canOpenViewOnce(m) ? () => _openViewOnce(context, m) : null,
         onRetry: m.failed ? () => _retryFailedSend(context, m) : null,
       );
-    } else if (StickerMarker.isSticker(m)) {
-      bubble = StickerBubbleAsync(message: m, notifier: widget.notifier);
+    } else if (isSticker) {
+      bubble = StickerBubbleAsync(
+        message: m,
+        notifier: widget.notifier,
+        status: m.mine ? _outgoingBubbleStatus(m) : null,
+      );
     } else if (m.kind == MessageKind.image) {
       bubble = ImageBubbleAsync(message: m, notifier: widget.notifier);
     } else if (m.kind == MessageKind.file) {
@@ -405,12 +448,16 @@ class _MessagesListState extends State<MessagesList> {
         time: _hhmm(m.serverTs),
         mine: m.mine,
         caption: m.body,
-        onTap: m.uploading ? null : () => _downloadFile(context, m),
+        onTap: m.uploading ? null : () => _openFile(context, m),
       );
     } else if (m.kind == MessageKind.video) {
       bubble = VideoBubbleAsync(message: m, notifier: widget.notifier);
     } else if (m.kind == MessageKind.voice) {
-      bubble = VoiceBubble(message: m, notifier: widget.notifier);
+      bubble = VoiceBubble(
+        message: m,
+        notifier: widget.notifier,
+        status: m.mine ? _outgoingBubbleStatus(m) : null,
+      );
     } else {
       bubble = MessageBubble(
         text: m.body,
@@ -418,12 +465,35 @@ class _MessagesListState extends State<MessagesList> {
         mine: m.mine,
         senderLabel: senderLabel,
         senderColor: senderColor,
-        replyWho: m.replyToSender,
+        replyWho: widget.topics?.quotedWho(m) ?? m.replyToSender,
         replyText: m.replyToPreview,
         status: m.mine ? _outgoingBubbleStatus(m) : null,
         highlight: widget.highlightQuery,
         onTapReply: _replyJumpFor(m),
         linkPreview: m.linkPreview,
+      );
+    }
+    // A reply sent as an image / GIF / sticker quotes its target exactly like a
+    // text reply does: the chip sits above the media. (Text bubbles draw their
+    // own chip inside MessageBubble.)
+    final replyWho = widget.topics?.quotedWho(m) ?? m.replyToSender;
+    final replyText = m.replyToPreview;
+    if (m.kind != MessageKind.text &&
+        replyWho != null &&
+        replyText != null) {
+      bubble = Column(
+        crossAxisAlignment:
+            m.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ReplyPreview(
+            who: replyWho,
+            text: replyText,
+            t: t,
+            onTap: _replyJumpFor(m),
+          ),
+          bubble,
+        ],
       );
     }
     // Media bubbles don't draw the sender's name themselves (the text bubble
@@ -457,11 +527,11 @@ class _MessagesListState extends State<MessagesList> {
                 const SizedBox(width: 3),
                 Text(
                   'Forwarded',
-                  style: monoStyle(
-                    fontSize: 9.5,
+                  style: TextStyle(
+                    fontSize: 11,
                     color: t.textFaint,
-                    letterSpacing: 0.3,
-                  ).copyWith(fontStyle: FontStyle.italic),
+                    fontStyle: FontStyle.italic,
+                  ),
                 ),
               ],
             ),
@@ -483,9 +553,12 @@ class _MessagesListState extends State<MessagesList> {
         uploading: m.uploading,
         failed: m.failed,
         onRetry: m.failed ? () => _retryFailedSend(context, m) : null,
-        status: _outgoingBubbleStatus(m),
+        // Stickers and voice notes carry their tick beside their time.
+        status: isSticker || m.kind == MessageKind.voice
+            ? null
+            : _outgoingBubbleStatus(m),
         readColor: t.accent,
-        faintColor: t.textFaint,
+        faintColor: t.textMuted,
         child: bubble,
       );
     }
@@ -514,6 +587,25 @@ class _MessagesListState extends State<MessagesList> {
         ],
       );
     }
+    final topics = widget.topics;
+    final label = topics?.labelFor(m);
+    if (topics != null && label != null) {
+      bubble = Column(
+        crossAxisAlignment:
+            m.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onTap: () => topics.open(TopicView.of(m.topicId)),
+            child: Text('# $label',
+                style: TextStyle(fontSize: 11, color: t.textMuted)),
+          ),
+          bubble,
+        ],
+      );
+    }
+    final selecting = topics?.selecting ?? false;
+    final selected = topics?.isSelected(m) ?? false;
     // Full thread only: a stable key (so a search-result tap can scroll here)
     // and a brief flash after such a jump. Search mode attaches neither.
     final keyable = !_searching && m.envelopeId.isNotEmpty;
@@ -523,33 +615,44 @@ class _MessagesListState extends State<MessagesList> {
           ? widget.messageKeys.putIfAbsent(m.envelopeId, () => GlobalKey())
           : null,
       duration: const Duration(milliseconds: 350),
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      margin: EdgeInsets.only(top: row.startsRun ? 12 : 4),
       decoration: BoxDecoration(
-        color: flashing ? t.accent.withValues(alpha: 0.24) : Colors.transparent,
+        color: flashing || selected
+            ? t.accent.withValues(alpha: 0.24)
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
       ),
       child: GestureDetector(
-        onLongPress: () => _showMessageActions(context, m),
-        // Search mode: tap a result to jump to it in the full thread.
-        onTap: widget.onTapMessage == null
-            ? null
-            : () => widget.onTapMessage!(m),
-        child: bubble,
+        onLongPress:
+            selecting ? null : () => _showMessageActions(context, m),
+        // Web/desktop: right-click opens the same actions as a long-press.
+        onSecondaryTap:
+            selecting ? null : () => _showMessageActions(context, m),
+        // Selecting: tap toggles. Search mode: tap a result to jump to it.
+        onTap: selecting
+            ? () => topics!.toggle(m)
+            : widget.onTapMessage == null
+                ? null
+                : () => widget.onTapMessage!(m),
+        // While selecting, taps pick the message rather than open its media.
+        child: selecting ? IgnorePointer(child: bubble) : bubble,
       ),
     );
-    // Swipe a bubble to the right to reply to it (snaps back — it's a reply
-    // gesture, not a dismiss). System lines aren't replyable (they never reach
-    // this builder).
-    return Dismissible(
-      key: ValueKey(
-        'reply-${m.envelopeId.isNotEmpty ? m.envelopeId : m.outboxId}',
-      ),
-      direction: DismissDirection.startToEnd,
-      dismissThresholds: const {DismissDirection.startToEnd: 0.28},
-      confirmDismiss: (_) async {
-        widget.onReply(m);
-        return false;
-      },
+    if (selecting) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => topics!.toggle(m),
+        child: messageRow,
+      );
+    }
+    // System lines aren't replyable (they never reach this builder).
+    final swipeKey = ValueKey(
+      'reply-${m.envelopeId.isNotEmpty ? m.envelopeId : m.outboxId}',
+    );
+    return SwipeToReply(
+      key: swipeKey,
+      swipeKey: swipeKey,
+      onReply: () => widget.onReply(m),
       background: Padding(
         padding: const EdgeInsets.only(left: 24),
         child: Align(
@@ -675,6 +778,8 @@ class _MessagesListState extends State<MessagesList> {
         !viewOnce && m.envelopeId.isNotEmpty && !m.failed && reachedServer;
     showModalBottomSheet<void>(
       context: context,
+      // A full-width sheet is out of place on a wide browser window.
+      constraints: kIsWeb ? const BoxConstraints(maxWidth: 480) : null,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
           child: Column(
@@ -714,6 +819,24 @@ class _MessagesListState extends State<MessagesList> {
                 widget.onReply(m);
               },
             ),
+            if (widget.topics?.canMove(m) ?? false) ...[
+              ListTile(
+                leading: const Icon(Icons.drive_file_move_outline),
+                title: const Text('Move to topic'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  widget.onMove?.call(m);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.checklist),
+                title: const Text('Select'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  widget.topics!.toggle(m);
+                },
+              ),
+            ],
             if (!viewOnce && m.envelopeId.isNotEmpty && !m.failed && reachedServer)
               Builder(builder: (_) {
                 final isPinned = convo?.pinnedEnvelopeId == m.envelopeId;
@@ -941,66 +1064,33 @@ class _MessagesListState extends State<MessagesList> {
   /// Saves a received image/video to the device photo gallery. Decrypts via
   /// the media pipeline (same path as the in-app viewer), then hands the bytes
   /// to `gal` (videos must go via a temp file — gal's video API takes a path).
-  Future<void> _saveToGallery(BuildContext context, ChatMessage m) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      if (!await Gal.requestAccess()) {
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Gallery permission denied.')),
-        );
-        return;
-      }
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Saving…'),
-          duration: Duration(seconds: 30),
-        ),
-      );
-      final bytes = await widget.notifier.mediaBytesFor(m);
-      if (bytes == null) {
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Couldn’t load media to save.')),
-        );
-        return;
-      }
-      if (m.kind == MessageKind.image) {
-        await Gal.putImageBytes(
-          Uint8List.fromList(bytes),
-          name: m.mediaFilename ?? 'image-${m.envelopeId}',
-        );
-      } else {
-        // Sanitize the sender-supplied filename (blocks path traversal) and
-        // write under the sweepable TempMediaStore prefix, then delete the
-        // decrypted copy once Gal has ingested it — the gallery keeps its own
-        // copy, so this temp file must not linger as plaintext.
-        final path = await TempMediaStoreImpl().allocate(
-          envelopeId: m.envelopeId,
-          label: MediaFileOpener.sanitizeFilename(
-            m.mediaFilename ?? 'video-${m.envelopeId}.mp4',
-          ),
-        );
-        final file = File(path);
-        try {
-          await file.writeAsBytes(bytes, flush: true);
-          await Gal.putVideo(path);
-        } finally {
-          try {
-            await file.delete();
-          } catch (_) {/* best-effort; sweepAll reclaims a straggler */}
-        }
-      }
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(const SnackBar(content: Text('Saved to gallery')));
-    } on GalException catch (e) {
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(content: Text('Save failed: ${e.type.message}')),
-      );
-    } catch (e) {
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(content: Text('Save failed: $e')));
+  Future<void> _saveToGallery(BuildContext context, ChatMessage m) {
+    return GallerySaver.save(
+      context,
+      loadBytes: () => widget.notifier.mediaBytesFor(m),
+      filename: m.mediaFilename ??
+          (m.kind == MessageKind.image
+              ? 'image-${m.envelopeId}'
+              : 'video-${m.envelopeId}.mp4'),
+      envelopeId: m.envelopeId,
+      isImage: m.kind == MessageKind.image,
+    );
+  }
+
+  /// Previews documents in-app; anything else keeps the download/open flow.
+  void _openFile(BuildContext context, ChatMessage m) {
+    final name = m.mediaFilename ?? 'attachment';
+    if (!DocumentParser.canPreview(name)) {
+      _downloadFile(context, m);
+      return;
     }
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => DocumentViewerScreen(
+        filename: name,
+        load: () => widget.notifier.mediaBytesFor(m),
+        onDownload: () => _downloadFile(context, m),
+      ),
+    ));
   }
 
   Future<void> _downloadFile(BuildContext context, ChatMessage m) async {
@@ -1012,6 +1102,18 @@ class _MessagesListState extends State<MessagesList> {
         messenger.showSnackBar(
           const SnackBar(content: Text('Download failed.')),
         );
+        return;
+      }
+      if (kIsWeb) {
+        final saved = await saveBytesAsDownload(
+          bytes,
+          MediaFileOpener.sanitizeFilename(m.mediaFilename ?? 'attachment'),
+        );
+        if (!saved) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Download failed.')),
+          );
+        }
         return;
       }
       final result = await opener.writeAndOpen(

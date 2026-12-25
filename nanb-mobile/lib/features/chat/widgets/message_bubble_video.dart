@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import 'bubble_style.dart';
 
 /// Video-attachment bubble. Renders a 16:9 thumbnail (if available) or a
 /// black surface, with a centered play-circle, an AES-GCM badge with size +
@@ -42,13 +42,12 @@ class MessageBubbleVideo extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 3),
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.78,
+                    constraints: BoxConstraints(
+            maxWidth: BubbleStyle.maxWidth(context),
           ),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BubbleStyle.radius(mine: mine),
             border: Border.all(color: mine ? Colors.transparent : t.bubbleInBorder),
           ),
           child: Column(
@@ -57,8 +56,8 @@ class MessageBubbleVideo extends StatelessWidget {
             children: [
               ClipRRect(
                 borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(13),
-                  topRight: Radius.circular(13),
+                  topLeft: Radius.circular(19),
+                  topRight: Radius.circular(19),
                 ),
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
@@ -104,7 +103,7 @@ class MessageBubbleVideo extends StatelessWidget {
                         const SizedBox(width: 4),
                         Text(
                           'AES-GCM',
-                          style: monoStyle(
+                          style: TextStyle(
                             fontSize: 9.5,
                             color: fg.withValues(alpha: 0.7),
                             letterSpacing: 0.3,
@@ -113,7 +112,7 @@ class MessageBubbleVideo extends StatelessWidget {
                         const SizedBox(width: 8),
                         Text(
                           size,
-                          style: monoStyle(
+                          style: TextStyle(
                             fontSize: 9.5,
                             color: fg.withValues(alpha: 0.7),
                             letterSpacing: 0.3,
@@ -122,7 +121,7 @@ class MessageBubbleVideo extends StatelessWidget {
                         const Spacer(),
                         Text(
                           time,
-                          style: monoStyle(
+                          style: TextStyle(
                             fontSize: 9.5,
                             color: fg.withValues(alpha: 0.7),
                             letterSpacing: 0.3,

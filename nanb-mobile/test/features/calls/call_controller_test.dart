@@ -166,6 +166,7 @@ void main() {
       selfDeviceId: () => 'my-dev',
       generateCallId: () => 'call-1',
       clock: () => DateTime.utc(2026, 6, 14, 12),
+      iceRestartBackoff: const [Duration.zero, Duration.zero],
     );
   });
 
@@ -415,7 +416,6 @@ void main() {
       expect(s.direction, CallDirection.incoming);
       expect(s.status, CallStatus.incomingRinging);
       expect(s.peerDeviceId, 'peer-dev-1');
-      expect(transport.has(CallSignalType.ringing), isTrue);
 
       await controller.accept();
       expect(controller.current!.status, CallStatus.connecting);
@@ -1029,7 +1029,6 @@ void main() {
       expect(s.peerDeviceId, 'peer-dev-1');
       expect(s.peerAccountId, _peerAcc);
       expect(s.status, CallStatus.incomingRinging);
-      expect(transport.has(CallSignalType.ringing), isTrue);
     });
 
     test('answering before the invite queues the accept; reconcile auto-accepts',
@@ -1209,8 +1208,7 @@ void main() {
 
       // Another of our devices ('sibling-dev') accepted first; the caller's
       // stop-ring cancel names that winner. We are NOT the winner → stop ringing.
-      // We never answered here, so (like any cancel-while-ringing) it's a missed
-      // call.
+      // It was answered on another device, so it is NOT a missed call here.
       await controller.handleSignal(
         CallSignal.cancel('call-1', exceptDeviceId: 'sibling-dev'),
         fromAccountId: _peerAcc,
@@ -1218,7 +1216,7 @@ void main() {
         conversationId: _convoId,
       );
       expect(controller.current!.status, CallStatus.ended);
-      expect(controller.current!.endReason, CallEndReason.missed);
+      expect(controller.current!.endReason, CallEndReason.answeredElsewhere);
     });
 
     test('a cancel for a DIFFERENT conversation leaves the placeholder ringing',

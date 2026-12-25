@@ -1,5 +1,6 @@
 import '../../../features/chat/models/chat_message.dart';
 import '../../../features/chat/models/message_kind.dart';
+import '../../../features/chat/models/topic_filter.dart';
 import 'codecs/message_row_codec.dart';
 import 'messages_web_table.dart';
 import 'models/web_row.dart';
@@ -40,15 +41,25 @@ class MessageStore {
         r['client_msg_id'] == clientMsgId);
   }
 
+  List<ChatMessage> byClientId(String conversationId, String clientMsgId) =>
+      _table
+          .inConversation(conversationId)
+          .where((r) => r['client_msg_id'] == clientMsgId)
+          .map(MessageRowCodec.decode)
+          .toList();
+
   /// The newest [limit] messages (optionally strictly older than
   /// [beforeServerTsMs]), ascending.
   List<ChatMessage> page(
     String conversationId, {
     required int limit,
     int? beforeServerTsMs,
+    TopicFilter? topic,
   }) {
     if (limit <= 0) return const [];
-    var rows = _ascending(_table.inConversation(conversationId));
+    var rows = _ascending(_table
+        .inConversation(conversationId)
+        .where((r) => topic == null || r['topic_id'] == topic.topicId));
     if (beforeServerTsMs != null) {
       rows = rows
           .where((r) => (r['server_ts'] as int) < beforeServerTsMs)

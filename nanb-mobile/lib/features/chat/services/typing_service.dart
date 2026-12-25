@@ -10,9 +10,25 @@ import 'notifier_service_host.dart';
 /// typing signal. Nothing here is persisted or encrypted — typing is a
 /// best-effort ephemeral relay. Extracted from `ConversationsNotifier`.
 class TypingService {
-  TypingService(this._host);
+  TypingService(
+    this._host, {
+    List<String> Function(String accountId)? peerDeviceIds,
+    bool Function()? sendEnabled,
+  })  : _peerDeviceIds = peerDeviceIds ?? _noDevices,
+        _sendEnabled = sendEnabled ?? _alwaysOn;
+
+  /// Whether the user allows sending typing signals (Settings → Privacy).
+  final bool Function() _sendEnabled;
+
+  static bool _alwaysOn() => true;
 
   final NotifierServiceHost _host;
+
+  /// The peer account's known device ids (the cached directory). Typing goes to
+  /// every one of them, so each of the peer's devices shows it.
+  final List<String> Function(String accountId) _peerDeviceIds;
+
+  static List<String> _noDevices(String _) => const [];
 
   /// Per-conversation "peer is typing" flag (1:1 only). Ephemeral — set on an
   /// inbound typing signal, auto-cleared after a short window in case the
@@ -46,9 +62,12 @@ class TypingService {
     }
   }
 
-  /// Sends a typing signal to the 1:1 peer (best-effort, ephemeral — relayed by
-  /// the server, never persisted). No-op for groups or when offline.
+  /// Sends a typing signal to every device of the 1:1 peer (best-effort,
+  /// ephemeral — relayed by the server to one device per frame, never
+  /// persisted). No-op for groups or when offline. Falls back to the chat's
+  /// primary peer device when the device list isn't known.
   void sendTyping(String conversationId, bool isTyping) {
+    if (!_sendEnabled()) return;
     final convo = _host.conversation(conversationId);
     if (convo == null ||
         convo.kind != ConversationKind.oneToOne ||
@@ -56,12 +75,15 @@ class TypingService {
         convo.blocked) {
       return;
     }
-    _host.sendEphemeral({
-      'type': wire.EnvelopeType.typing,
-      'conversation_id': conversationId,
-      'recipient_device_id': convo.peerDeviceId,
-      'is_typing': isTyping,
-    });
+    final targets = {convo.peerDeviceId, ..._peerDeviceIds(convo.peerAccountId)};
+    for (final deviceId in targets) {
+      _host.sendEphemeral({
+        'type': wire.EnvelopeType.typing,
+        'conversation_id': conversationId,
+        'recipient_device_id': deviceId,
+        'is_typing': isTyping,
+      });
+    }
   }
 
   /// Cancel all safety timers and drop typing state. Call on notifier dispose

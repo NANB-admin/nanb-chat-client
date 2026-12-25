@@ -52,6 +52,29 @@ void main() {
     );
   });
 
+  testWidgets('the close button sits in the top-left corner', (tester) async {
+    await tester.pumpWidget(_host());
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
+    final button = tester.getCenter(find.byTooltip('Close'));
+    expect(button.dx, lessThan(screen.width / 4));
+    expect(button.dy, lessThan(screen.height / 4));
+  });
+
+  testWidgets('tapping the image does not close the viewer', (tester) async {
+    await tester.pumpWidget(_host());
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
+    await tester.tapAt(screen.center(Offset.zero));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ImageViewerScreen), findsOneWidget);
+  });
+
   testWidgets('the close button returns to the previous screen', (tester) async {
     await tester.pumpWidget(_host());
     await tester.tap(find.text('open'));

@@ -61,6 +61,10 @@ Future<void> runFcmBackgroundHandler({
   // Null (or a throw) simply means "no warm-up" — the call still works, just at
   // the old cold-start latency.
   Future<void> Function()? warmTransport,
+  // Dismisses the native incoming-call ring posted for notification [id]
+  // (Android's full-screen ring). Called for a "stop ringing" wakeup. Null (or a
+  // throw) just leaves the ring up until the app next opens and sees the cancel.
+  Future<void> Function(int id)? cancelCallRing,
 }) async {
   // A SEALED wakeup carries the zero-UUID sentinel as its transport
   // conversation_id (the server is blind to the real one). The caller opens the
@@ -81,6 +85,18 @@ Future<void> runFcmBackgroundHandler({
   // AND no delivered beacon (mirrors the foreground rule that a blocked peer's
   // message never sends a receipt). So the block check gates everything.
   if (blockedConversationIds.contains(conversationId)) return;
+
+  // A "stop ringing" wakeup (the call was answered on another of the user's
+  // devices, or the caller gave up): dismiss the ring this device is still
+  // showing for that conversation. Nothing else — it must never raise a banner,
+  // and it is deliberately not gated on mute (a muted chat can still be ringing
+  // from before it was muted).
+  if (payload.isCallCancel) {
+    try {
+      await cancelCallRing?.call(conversationId.hashCode);
+    } catch (_) {/* best-effort; the in-app cancel handles it on open */}
+    return;
+  }
 
   // Incoming CALL from a KNOWN peer: pre-warm the transport IMMEDIATELY — before
   // the ring, the beacon, or anything else — so the embedded-Tor bootstrap runs
@@ -135,6 +151,14 @@ Future<void> runFcmBackgroundHandler({
       notifications: notifications,
       conversationId: conversationId,
       caller: callerNames[conversationId] ?? '',
+      // The push is only a wakeup and its fields are sender-influenced (the
+      // client picks `push_kind`, and a sealed wakeup's conversation id comes
+      // from the sender's inner blob), so a FULL-SCREEN ring + Accept UI is only
+      // raised for a conversation this device already knows as a contact. A call
+      // for an unknown conversation can never be answered anyway (the invite is
+      // dropped unless the contact is accepted), so it degrades to a plain
+      // banner instead of a phantom ring.
+      ringAllowed: callerNames.containsKey(conversationId),
     );
   }
 
@@ -163,7 +187,7 @@ Future<void> showFallbackWakeNotification({
   required WakeupPayload payload,
   required LocalNotifications notifications,
 }) async {
-  if (payload.isSilent) return;
+  if (payload.isSilent || payload.isCallCancel) return;
   await _surfaceWakeNotification(
     payload: payload,
     notifications: notifications,
@@ -189,11 +213,12 @@ Future<void> _surfaceWakeNotification({
   required LocalNotifications notifications,
   required String conversationId,
   required String caller,
+  bool ringAllowed = true,
 }) async {
   try {
     await notifications.init();
   } catch (_) {/* still try to post — see above */}
-  if (payload.isCall) {
+  if (payload.isCall && ringAllowed) {
     try {
       // An incoming-call wakeup rings (full-screen) instead of a generic
       // message banner. The push is content-blind, so the caller name comes

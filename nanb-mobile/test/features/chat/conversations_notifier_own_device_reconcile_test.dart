@@ -13,6 +13,8 @@ import 'package:nanb_chat/core/models/device.dart';
 import 'package:nanb_chat/core/models/envelope.dart';
 import 'package:nanb_chat/core/models/jwt_session.dart';
 import 'package:nanb_chat/core/network/api_client.dart';
+import 'package:nanb_chat/core/network/own_device_key_package_claimer.dart';
+import 'package:nanb_chat/core/models/api_error.dart';
 import 'package:nanb_chat/core/network/connection_state.dart';
 import 'package:nanb_chat/core/network/ws_client.dart';
 import 'package:nanb_chat/core/network/ws_connection_event.dart';
@@ -43,8 +45,23 @@ class _NoopVideoThumbnailGenerator implements VideoThumbnailGenerator {
   Future<Uint8List?> generate(String videoPath) async => null;
 }
 
-class _FakeApiClient implements ApiClient {
+class _FakeApiClient implements ApiClient, OwnDeviceKeyPackageClaimer {
   final List<SubmitMessagePayload> submittedMessages = [];
+
+  /// False plays a server that predates the claim route (404).
+  bool claimSupported = false;
+  int claimCalls = 0;
+
+  @override
+  Future<List<DeviceKeyPackageResult>> claimOwnDeviceKeyPackages(
+      String deviceId, int count) async {
+    if (!claimSupported) {
+      throw const ApiError(code: 'unknown', message: '', statusCode: 404);
+    }
+    claimCalls++;
+    final has = deviceKeyPackages.any((k) => k.deviceId == deviceId);
+    return [if (has) for (var i = 0; i < count; i++) _kp(deviceId)];
+  }
   List<Device> devices = const [];
   List<DeviceKeyPackageResult> deviceKeyPackages = const [];
   int deviceKpFetches = 0;
@@ -128,9 +145,21 @@ class _RecordingCrypto implements CryptoBridge {
   /// The group as CoreCrypto sees it. Null means this device holds no group.
   Set<String>? members;
 
+  /// When set, each group keeps its own members, starting from [members]; an
+  /// add then grows only that group.
+  bool separateGroups = false;
+  final Map<String, Set<String>> _byGroup = {};
+
+  Set<String>? _membersOf(String groupId) {
+    if (!separateGroups) return members;
+    final m = members;
+    if (m == null) return null;
+    return _byGroup.putIfAbsent(groupId, () => {...m});
+  }
+
   @override
   Future<Set<String>> groupMemberDeviceIds(String groupId) async {
-    final m = members;
+    final m = _membersOf(groupId);
     if (m == null) throw StateError('no group $groupId');
     return m;
   }
@@ -156,8 +185,12 @@ class _RecordingCrypto implements CryptoBridge {
     required String groupId,
     required List<int> peerKeyPackage,
   }) async {
-    final m = members;
-    if (m != null) members = {...m, utf8.decode(peerKeyPackage)};
+    if (separateGroups) {
+      _membersOf(groupId)?.add(utf8.decode(peerKeyPackage));
+    } else {
+      final m = members;
+      if (m != null) members = {...m, utf8.decode(peerKeyPackage)};
+    }
     return AddMemberResult(
       welcome: List<int>.filled(8, 0xAA),
       commit: List<int>.filled(8, 0xCC),
@@ -393,7 +426,7 @@ class _FakeSupervisor extends ChangeNotifier implements WsReconnectSupervisor {
   void forceReconnect({String source = 'unknown'}) {}
 
   @override
-  Future<void> verifyConnectionOrReconnect() async {}
+  Future<void> verifyConnectionOrReconnect({Duration? backgroundedFor}) async {}
 
   @override
   void dispose() {
@@ -623,7 +656,9 @@ void main() {
 
     test('a member further down stands down if the first added it meanwhile',
         () async {
-      notifier.ownDeviceRankStep = const Duration(milliseconds: 1);
+      // Long enough that connect() finishes before this device's turn, so the
+      // first device's add (below) really lands "meanwhile".
+      notifier.ownDeviceRankStep = const Duration(milliseconds: 200);
       await connectWith(
         devices: [
           _device('aaa-member'),
@@ -635,7 +670,7 @@ void main() {
         members: {'aaa-member', 'self-dev', 'peer-dev'},
       );
       crypto.members = {'aaa-member', 'self-dev', 'missing', 'peer-dev'};
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
       await pumpEventQueue();
       expect(welcomesTo('missing'), isEmpty);
     });
@@ -921,6 +956,90 @@ void main() {
         members: {'self-dev', 'new-1', 'peer-dev'},
       );
       expect(welcomesTo('new-1'), isEmpty);
+    });
+  });
+
+  group('a newly linked device gets every conversation', () {
+    Conversation oneToOneWith(String peer, {DateTime? lastAt}) => Conversation(
+          id: Conversation.oneToOneId('self-acc', '$peer-acc'),
+          peerUsername: peer,
+          peerAccountId: '$peer-acc',
+          peerDeviceId: '$peer-dev',
+          peerIdentityPubKey: const [],
+          messages: [
+            if (lastAt != null)
+              ChatMessage(
+                envelopeId: 'last-$peer',
+                conversationId: Conversation.oneToOneId('self-acc', '$peer-acc'),
+                senderDeviceId: '$peer-dev',
+                body: 'hi',
+                serverTs: lastAt,
+                mine: false,
+              ),
+          ],
+          unreadCount: 0,
+          cryptoMode: CryptoMode.mls,
+        );
+
+    Future<void> linkWeb(List<Conversation> convos) => connectWith(
+          devices: [_device('self-dev'), _device('web')],
+          kps: [_kp('web')],
+          convos: convos,
+        );
+
+    setUp(() {
+      crypto.separateGroups = true;
+      api.claimSupported = true;
+    });
+
+    test('is added to every conversation in one sweep', () async {
+      await linkWeb([oneToOneWith('peer'), oneToOneWith('bob'), _group()]);
+      expect(welcomesTo('web'), hasLength(3));
+    });
+
+    test('takes all its packages in a single claim', () async {
+      await linkWeb([oneToOneWith('peer'), oneToOneWith('bob'), _group()]);
+      expect((api.claimCalls, api.deviceKpFetches), (1, 0));
+    });
+
+    test('the most recently active conversation goes first', () async {
+      final older = oneToOneWith('peer', lastAt: DateTime.utc(2026, 11, 1));
+      final newer = oneToOneWith('bob', lastAt: DateTime.utc(2026, 11, 13));
+      await linkWeb([older, newer]);
+      expect(welcomesTo('web').first.conversationId, newer.id);
+    });
+
+    test('joins every conversation before any history is sent', () async {
+      final a = oneToOneWith('peer');
+      final b = oneToOneWith('bob');
+      await database.open(masterKeyHex: 'k');
+      for (final c in [a, b]) {
+        await database.upsertConversation(c);
+        await database.upsertMessages(c.id, [
+          ChatMessage(
+            envelopeId: 'old-${c.peerUsername}',
+            conversationId: c.id,
+            senderDeviceId: c.peerDeviceId,
+            body: 'earlier',
+            serverTs: DateTime.utc(2026, 11, 7),
+            mine: false,
+          ),
+        ]);
+      }
+      await linkWeb([a, b]);
+      final toWeb = api.submittedMessages
+          .where((p) => p.recipientDeviceId == 'web')
+          .map((p) => p.envelopeType)
+          .toList();
+      expect(toWeb.lastIndexOf(EnvelopeType.mlsWelcome),
+          lessThan(toWeb.indexOf(EnvelopeType.mlsApplication)));
+    });
+
+    test('still reaches every conversation on a server without the claim route',
+        () async {
+      api.claimSupported = false;
+      await linkWeb([oneToOneWith('peer'), oneToOneWith('bob'), _group()]);
+      expect(welcomesTo('web'), hasLength(3));
     });
   });
 }

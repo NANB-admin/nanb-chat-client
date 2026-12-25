@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import 'bubble_style.dart';
 
 /// Image-attachment bubble. Renders one of two states based on `bytes`:
 ///
@@ -44,7 +44,7 @@ class MessageBubbleImage extends StatelessWidget {
     final bg = mine ? t.bubbleOut : t.bubbleIn;
     final fg = mine ? t.bubbleOutText : t.text;
     final media = MediaQuery.of(context);
-    final maxWidth = media.size.width * 0.78;
+    final maxWidth = BubbleStyle.maxWidth(context);
     // Cap the inline decode to the bubble's on-screen pixel width. Without a
     // cacheWidth a large source (e.g. 2048²) decodes to full-resolution RGBA
     // (~16.8 MB) just to paint a ~300px-wide preview. Only the width is capped
@@ -55,13 +55,12 @@ class MessageBubbleImage extends StatelessWidget {
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 3),
-        constraints: BoxConstraints(
+                constraints: BoxConstraints(
           maxWidth: maxWidth,
         ),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BubbleStyle.radius(mine: mine),
           border: Border.all(color: mine ? Colors.transparent : t.bubbleInBorder),
         ),
         child: Column(
@@ -70,8 +69,8 @@ class MessageBubbleImage extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(13),
-                topRight: Radius.circular(13),
+                topLeft: Radius.circular(19),
+                topRight: Radius.circular(19),
               ),
               child: bytes == null
                   ? AspectRatio(aspectRatio: 4 / 3, child: _StripePattern(t: t))
@@ -104,7 +103,7 @@ class MessageBubbleImage extends StatelessWidget {
                       const SizedBox(width: 4),
                       Text(
                         'AES-GCM',
-                        style: monoStyle(
+                        style: TextStyle(
                           fontSize: 9.5,
                           color: fg.withValues(alpha: 0.7),
                           letterSpacing: 0.3,
@@ -114,7 +113,7 @@ class MessageBubbleImage extends StatelessWidget {
                         const SizedBox(width: 8),
                         Text(
                           size!,
-                          style: monoStyle(
+                          style: TextStyle(
                             fontSize: 9.5,
                             color: fg.withValues(alpha: 0.7),
                             letterSpacing: 0.3,
@@ -124,7 +123,7 @@ class MessageBubbleImage extends StatelessWidget {
                       const Spacer(),
                       Text(
                         time,
-                        style: monoStyle(
+                        style: TextStyle(
                           fontSize: 9.5,
                           color: fg.withValues(alpha: 0.7),
                           letterSpacing: 0.3,

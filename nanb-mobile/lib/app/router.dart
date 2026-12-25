@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/network/connection_state.dart' as conn;
-import '../features/chat/chat_list_screen.dart';
+import 'home/home_screen.dart';
 import '../features/chat/conversations_notifier.dart';
 import '../features/chat/chat_thread_screen.dart';
 import '../features/chat/contact_profile_screen.dart';
@@ -300,7 +300,7 @@ class _ShareTargetRoute extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final share = ref.watch(pendingShareProvider);
-    if (share == null) return const ChatListScreen();
+    if (share == null) return const HomeScreen();
     return ShareTargetScreen(share: share);
   }
 }

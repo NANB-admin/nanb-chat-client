@@ -47,26 +47,29 @@ class DisappearingSweep {
     await _host.db.deleteExpiredMessages(now);
     await _host.db.deleteMessagesPastLocalRetention(now, globalTtl?.inSeconds);
     var changed = false;
-    for (final convo in _host.allConversations().toList()) {
+    final ids = [for (final c in _host.allConversations()) c.id];
+    for (final id in ids) {
+      // Read now, and write before any await, so nothing added meanwhile is lost.
+      final convo = _host.conversation(id);
+      if (convo == null) continue;
       final effective = convo.disappearingTtl > 0
           ? Duration(seconds: convo.disappearingTtl)
           : globalTtl;
       final keep = <ChatMessage>[];
+      final expired = <ChatMessage>[];
       for (final m in convo.messages) {
-        if (_isExpired(m, now, effective)) {
-          // Drop this message's media bytes + thumbnail from the cache too,
-          // and reclaim any decrypted temp copy on disk (opened attachment /
-          // video the user viewed) so an expired message leaves no plaintext.
-          _mediaCache.evict(m.envelopeId);
-          _mediaCache.evictThumbnail(m.envelopeId);
-          await _tempMediaStore.deleteForEnvelope(m.envelopeId);
-        } else {
-          keep.add(m);
-        }
+        (_isExpired(m, now, effective) ? expired : keep).add(m);
       }
-      if (keep.length != convo.messages.length) {
-        _host.setConversation(convo.id, convo.copyWith(messages: keep));
-        changed = true;
+      if (expired.isEmpty) continue;
+      _host.setConversation(id, convo.copyWith(messages: keep));
+      changed = true;
+      for (final m in expired) {
+        // Drop this message's media bytes + thumbnail from the cache too,
+        // and reclaim any decrypted temp copy on disk (opened attachment /
+        // video the user viewed) so an expired message leaves no plaintext.
+        _mediaCache.evict(m.envelopeId);
+        _mediaCache.evictThumbnail(m.envelopeId);
+        await _tempMediaStore.deleteForEnvelope(m.envelopeId);
       }
     }
     if (changed) _host.notifyHost();

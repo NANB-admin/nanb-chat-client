@@ -1,0 +1,12 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="44" height="44" viewBox="0 0 44 44" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="heroicons-outline/plus-circle">
+<g id="Vector">
+<path d="M38.5 22C38.5 31.1127 31.1127 38.5 22 38.5C12.8873 38.5 5.5 31.1127 5.5 22C5.5 12.8873 12.8873 5.5 22 5.5C31.1127 5.5 38.5 12.8873 38.5 22Z" fill="#95BDF3"/>
+<mask id="stroke0_0_158" fill="white">
+<path d="M38.5 22C38.5 31.1127 31.1127 38.5 22 38.5C12.8873 38.5 5.5 31.1127 5.5 22C5.5 12.8873 12.8873 5.5 22 5.5C31.1127 5.5 38.5 12.8873 38.5 22Z"/>
+</mask>
+<path d="M38.5 22C38.5 31.1127 31.1127 38.5 22 38.5C12.8873 38.5 5.5 31.1127 5.5 22C5.5 12.8873 12.8873 5.5 22 5.5C31.1127 5.5 38.5 12.8873 38.5 22Z" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" stroke="#95BDF3" mask="url(#stroke0_0_158)"/>
+</g>
+<path id="Vector_2" d="M22 16.5V27.5M27.5 22H16.5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke="#09090B"/>
+</g>
+</svg>

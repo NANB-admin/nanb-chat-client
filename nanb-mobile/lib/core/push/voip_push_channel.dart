@@ -28,6 +28,11 @@ class VoipPushChannel {
   final StreamController<Map<String, String>> _incoming =
       StreamController<Map<String, String>>.broadcast();
 
+  /// "Stop ringing" pushes (the call was answered on another device, or the
+  /// caller gave up), with the same routing keys as an incoming call.
+  final StreamController<Map<String, String>> _cancels =
+      StreamController<Map<String, String>>.broadcast();
+
   /// The user answered from the system call UI.
   final StreamController<void> _answers = StreamController<void>.broadcast();
 
@@ -38,6 +43,7 @@ class VoipPushChannel {
   Stream<String> get tokens => _tokens.stream;
   Stream<Map<String, String>> get incomingCalls => _incoming.stream;
   Stream<void> get answers => _answers.stream;
+  Stream<Map<String, String>> get cancels => _cancels.stream;
   Stream<void> get ends => _ends.stream;
 
   /// Starts listening and REPLAYS anything the native side buffered while no
@@ -69,6 +75,8 @@ class VoipPushChannel {
         if (t != null && t.isNotEmpty) _tokens.add(t);
       case 'incomingCall':
         _incoming.add(event);
+      case 'callCancelled':
+        _cancels.add(event);
       case 'answerCall':
         _answers.add(null);
       case 'endCall':
@@ -139,6 +147,7 @@ class VoipPushChannel {
     _channel.setMethodCallHandler(null);
     await _tokens.close();
     await _incoming.close();
+    await _cancels.close();
     await _answers.close();
     await _ends.close();
   }

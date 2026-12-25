@@ -1,6 +1,7 @@
 import '../../core/crypto/crypto_bridge.dart';
 import '../../core/models/jwt_session.dart';
 import '../../core/network/api_client.dart';
+import '../chat/services/history_expectation_store.dart';
 import 'recovery_phrase.dart';
 import 'recovery_phrase_storage.dart';
 import 'session_repository.dart';
@@ -26,7 +27,9 @@ class RestoreNotifier {
     required CryptoBridge crypto,
     required SessionRepository sessions,
     required RecoveryPhraseStorage phraseStorage,
-  })  : _api = apiClient,
+    HistoryExpectationStore? historyExpectation,
+  })  : _historyExpectation = historyExpectation,
+        _api = apiClient,
         _crypto = crypto,
         _sessions = sessions,
         _phraseStorage = phraseStorage;
@@ -35,10 +38,16 @@ class RestoreNotifier {
   final CryptoBridge _crypto;
   final SessionRepository _sessions;
   final RecoveryPhraseStorage _phraseStorage;
+  final HistoryExpectationStore? _historyExpectation;
 
+  /// [keepOtherDevices] adds this phone BESIDE the account's existing devices
+  /// instead of revoking them, so a still-signed-in device can hand over the
+  /// chat history (the server keeps none). Default false = "this phone is now my
+  /// account" takeover, which is what a lost or stolen phone needs.
   Future<JwtSession> restoreFromPhrase({
     required String username,
     required String phrase,
+    bool keepOtherDevices = false,
   }) async {
     if (!RecoveryPhrase.isAcceptable(phrase)) {
       throw const InvalidRecoveryPhraseException();
@@ -55,6 +64,17 @@ class RestoreNotifier {
     // store was broken could neither create an account NOR restore one: the
     // recovery phrase, the whole point of which is to get back in from a bad
     // state, hit the identical MlsIoException. Retried below.
+    //
+    // A restore makes a NEW device id, but the store is named after the
+    // phrase-derived identity, so on a phone that held this account it would
+    // reopen the old store, whose MLS client carries the OLD device id, and the
+    // leaf other devices see would name a revoked device. Start it empty.
+    try {
+      await _crypto.mlsWipe();
+    } catch (e) {
+      // ignore: avoid_print
+      print('restore: MLS store wipe failed: $e');
+    }
     try {
       await _crypto.mlsInit();
     } catch (e) {
@@ -76,7 +96,14 @@ class RestoreNotifier {
       // phone is kicked + wiped on its next reconnect.
       devicePubKey: identity.publicKey,
       x25519PubKey: identity.x25519PublicKey,
+      keepOtherDevices: keepOtherDevices,
     );
+    // Only a device that is still signed in can send the chats over.
+    if (keepOtherDevices) {
+      await _historyExpectation?.expect();
+    } else {
+      await _historyExpectation?.end();
+    }
     await _sessions.save(session);
     await _phraseStorage.save(normalized);
 

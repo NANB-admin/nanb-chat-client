@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
@@ -203,7 +204,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
                   children: [
                     Text(
                       'MATCH',
-                      style: monoStyle(
+                      style: interStyle(
                         fontSize: 10,
                         color: t.textFaint,
                         letterSpacing: 1,
@@ -289,12 +290,12 @@ class _SearchBar extends StatelessWidget {
                       onSubmitted: (_) => onSubmit(),
                       decoration: InputDecoration(
                         hintText: '@handle',
-                        hintStyle: monoStyle(fontSize: 13, color: t.textFaint),
+                        hintStyle: interStyle(fontSize: 13, color: t.textFaint),
                         border: InputBorder.none,
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(vertical: 10),
                       ),
-                      style: monoStyle(fontSize: 13, color: t.text),
+                      style: interStyle(fontSize: 13, color: t.text),
                     ),
                   ),
                   // Explicit, tappable affordance — the search also fires on
@@ -303,7 +304,7 @@ class _SearchBar extends StatelessWidget {
                   busy
                       ? Text(
                           'SEARCHING…',
-                          style: monoStyle(fontSize: 10, color: t.textFaint),
+                          style: interStyle(fontSize: 10, color: t.textFaint),
                         )
                       : GestureDetector(
                           onTap: onSubmit,
@@ -317,7 +318,7 @@ class _SearchBar extends StatelessWidget {
                             ),
                             child: Text(
                               'SEARCH',
-                              style: monoStyle(
+                              style: interStyle(
                                 fontSize: 10,
                                 color: t.accent,
                                 letterSpacing: 0.5,
@@ -386,7 +387,7 @@ class _MatchCard extends StatelessWidget {
             ),
             child: Text(
               username.replaceAll('@', '').substring(0, 1).toUpperCase(),
-              style: monoStyle(fontSize: 16, color: t.text),
+              style: interStyle(fontSize: 16, color: t.text),
             ),
           ),
           const SizedBox(width: 12),
@@ -401,7 +402,7 @@ class _MatchCard extends StatelessWidget {
                         '@$username',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: monoStyle(fontSize: 14, color: t.text),
+                        style: interStyle(fontSize: 14, color: t.text),
                       ),
                     ),
                     if (keyVerified) ...[
@@ -471,7 +472,7 @@ class _ErrorBox extends StatelessWidget {
       ),
       child: Text(
         message,
-        style: monoStyle(fontSize: 11, color: t.danger),
+        style: interStyle(fontSize: 11, color: t.danger),
       ),
     );
   }
@@ -496,7 +497,7 @@ class _OtherWaysCard extends StatelessWidget {
         children: [
           Text(
             'OTHER WAYS TO ADD',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 10,
               color: t.textFaint,
               letterSpacing: 1,

@@ -130,6 +130,24 @@ extension VoipPushChannel: PKPushRegistryDelegate {
             completion()
             return
         }
+        // A "stop ringing" push (answered on another device / the caller gave
+        // up). It still has to be reported to CallKit like any VoIP push, but
+        // must not ring: report-and-end a throwaway call, then let Dart decide
+        // whether the real ring is still just ringing and dismiss it.
+        if (payload.dictionaryPayload["push_kind"] as? String) == "call_cancel" {
+            NSLog("NANBCALL voip cancel push received (call already up: %@)",
+                  CallKitCenter.shared.hasActiveCall ? "yes" : "no")
+            CallKitCenter.shared.reportCancelPush {
+                completion()
+            }
+            var cancelEvent: [String: Any] = ["event": "callCancelled"]
+            for (key, value) in payload.dictionaryPayload {
+                guard let k = key as? String else { continue }
+                if let s = value as? String { cancelEvent[k] = s }
+            }
+            emit(cancelEvent)
+            return
+        }
         // Release builds have no console; these NANBCALL lines are what the
         // device syslog shows when a ring goes missing (a 0xBAADCA11 kill means
         // the app took a VoIP push and never reported it — they say how far it

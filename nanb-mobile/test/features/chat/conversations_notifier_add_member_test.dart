@@ -348,7 +348,7 @@ class _FakeSupervisor extends ChangeNotifier implements WsReconnectSupervisor {
   void forceReconnect({String source = 'unknown'}) {}
 
   @override
-  Future<void> verifyConnectionOrReconnect() async {}
+  Future<void> verifyConnectionOrReconnect({Duration? backgroundedFor}) async {}
 
   @override
   void dispose() {

@@ -721,6 +721,42 @@ void main() {
       await s.stop();
     });
 
+    test('connected + long background: skips the probe and reconnects',
+        () async {
+      final s = buildSupervisor();
+      await s.start();
+      ws.probeResult = true; // would be alive, but must not even be asked
+
+      await s.verifyConnectionOrReconnect(
+          backgroundedFor: const Duration(minutes: 5));
+      await pumpEventQueue();
+
+      expect(ws.probeCalls, 0);
+      expect(ws.connectCalls, 2); // reconnected immediately
+      await s.stop();
+    });
+
+    test('connected + long background: probes when skipping is not allowed',
+        () async {
+      final s = WsReconnectSupervisor(
+        wsClient: ws,
+        sessionLoader: () async => session.session,
+        refreshSession: session.refresh,
+        random: Random(0),
+        delay: delay.call,
+        resumeProbeSkipAllowed: () => false,
+      );
+      await s.start();
+      ws.probeResult = true;
+
+      await s.verifyConnectionOrReconnect(
+          backgroundedFor: const Duration(minutes: 5));
+      await pumpEventQueue();
+
+      expect(ws.probeCalls, 1);
+      await s.stop();
+    });
+
     test('reconnecting: skips the backoff without probing', () async {
       ws.connectError = StateError('first fail');
       final s = buildSupervisorWithControllableDelay();

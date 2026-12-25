@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../models/link_span.dart';
 import '../services/link_detector.dart';
+import '../services/text_direction_detector.dart';
 
 /// Message text whose web links are underlined and tappable.
 ///
@@ -94,6 +95,9 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     if (cursor < widget.text.length) {
       spans.add(TextSpan(text: widget.text.substring(cursor)));
     }
-    return Text.rich(TextSpan(style: widget.style, children: spans));
+    return Text.rich(
+      TextSpan(style: widget.style, children: spans),
+      textDirection: TextDirectionDetector.detect(widget.text),
+    );
   }
 }

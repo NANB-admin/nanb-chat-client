@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/features/chat/models/sticker.dart';
 import 'package:nanb_chat/features/chat/models/sticker_image.dart';
 import 'package:nanb_chat/features/chat/models/sticker_import_file.dart';
+import 'package:nanb_chat/features/chat/models/sticker_too_large_exception.dart';
 import 'package:nanb_chat/features/chat/services/sticker_collector.dart';
 import 'package:nanb_chat/features/chat/services/sticker_importer.dart';
 import 'package:nanb_chat/features/chat/services/sticker_normalizer.dart';
@@ -19,13 +20,24 @@ class _AcceptAllNormalizer extends StickerNormalizer {
       bytes.isEmpty ? null : StickerImage(bytes: bytes, mimeType: mimeType);
 }
 
+/// Refuses single-byte images as too big, accepts the rest.
+class _SizeLimitedNormalizer extends _AcceptAllNormalizer {
+  const _SizeLimitedNormalizer();
+
+  @override
+  Future<StickerImage?> normalize(List<int> bytes, String mimeType) async {
+    if (bytes.length == 1) throw const StickerTooLargeException();
+    return super.normalize(bytes, mimeType);
+  }
+}
+
 class _RecordingStore extends UserStickerStore {
   final List<String> mimes = [];
 
   @override
   Future<Sticker> add(StickerImage image) async {
     mimes.add(image.mimeType);
-    return Sticker.file('/x/${mimes.length}');
+    return Sticker.user('${mimes.length}');
   }
 }
 
@@ -74,6 +86,15 @@ void main() {
   test('counts a corrupt bundle as skipped', () async {
     final r = await importer.import([_f('bad.wastickers', [1, 2, 3])]);
     expect((r.added, r.skipped), (0, 1));
+  });
+
+  test('counts a too-big animation and carries on with the rest', () async {
+    final limited = StickerImporter(StickerCollector(
+        normalizer: const _SizeLimitedNormalizer(), store: store));
+
+    final r = await limited.import([_f('big.gif', [1]), _f('ok.gif', [1, 2])]);
+
+    expect((r.added, r.skipped, r.tooLarge), (1, 1, 1));
   });
 
   test('stops at the per-import sticker cap', () async {

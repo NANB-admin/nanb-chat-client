@@ -316,7 +316,7 @@ void main() {
   });
 
   group('invites from the same peer', () {
-    test('glare: the call with the larger id yields and rings the peer\'s',
+    test('glare: the call with the larger id yields and answers the peer\'s',
         () async {
       final c = build(callId: 'call-b');
       await c.placeCall(
@@ -327,7 +327,8 @@ void main() {
       await peer(c, invite('call-a'));
 
       expect(c.current!.callId, 'call-a');
-      expect(c.current!.status, CallStatus.incomingRinging);
+      expect(c.current!.status, CallStatus.connecting);
+      expect(transport.ofType(CallSignalType.accept), hasLength(1));
     });
 
     test('glare: the call with the smaller id keeps ringing and does not '

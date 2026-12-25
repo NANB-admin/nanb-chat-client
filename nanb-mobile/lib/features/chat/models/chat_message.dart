@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import 'link_preview.dart';
 import 'message_kind.dart';
+import 'topic_placement.dart';
 
 /// Delivery state of an *outgoing* message, advanced by receipts the peer
 /// sends back. `sent` = the server acked it; `delivered` = the peer's device
@@ -48,6 +49,7 @@ class ChatMessage {
     this.readAt,
     this.viewOnce = false,
     this.viewOnceOpenedAt,
+    this.placement = TopicPlacement.general,
   });
 
   final String envelopeId;
@@ -188,6 +190,12 @@ class ChatMessage {
   /// is gone from then on; on the sender's it is what shows "Opened".
   final DateTime? viewOnceOpenedAt;
 
+  /// The chat topic this message is in.
+  final TopicPlacement placement;
+
+  /// Null means General.
+  String? get topicId => placement.topicId;
+
   ChatMessage copyWith({
     String? envelopeId,
     String? body,
@@ -216,6 +224,7 @@ class ChatMessage {
     DateTime? readAt,
     DateTime? viewOnceOpenedAt,
     bool clearMedia = false,
+    TopicPlacement? placement,
   }) {
     return ChatMessage(
       envelopeId: envelopeId ?? this.envelopeId,
@@ -254,6 +263,7 @@ class ChatMessage {
       readAt: readAt ?? this.readAt,
       viewOnce: viewOnce,
       viewOnceOpenedAt: viewOnceOpenedAt ?? this.viewOnceOpenedAt,
+      placement: placement ?? this.placement,
     );
   }
 
@@ -293,7 +303,8 @@ class ChatMessage {
           deliveredAt == other.deliveredAt &&
           readAt == other.readAt &&
           viewOnce == other.viewOnce &&
-          viewOnceOpenedAt == other.viewOnceOpenedAt;
+          viewOnceOpenedAt == other.viewOnceOpenedAt &&
+          placement == other.placement;
 
   @override
   int get hashCode => Object.hash(
@@ -316,7 +327,7 @@ class ChatMessage {
         // Combined into one slot — Object.hash caps at 20 positional args.
         Object.hash(replyToEnvelopeId, replyToSender, replyToPreview, forwarded,
             clientMsgId, linkPreview, edited, deliveredAt, readAt, viewOnce,
-            viewOnceOpenedAt),
+            viewOnceOpenedAt, placement),
         failed,
         uploading,
         // Combined into one slot — Object.hash caps at 20 positional args.

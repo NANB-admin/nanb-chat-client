@@ -23,6 +23,9 @@ import 'package:nanb_chat/core/secure_storage/secure_storage.dart';
 import 'package:nanb_chat/features/chat/conversations_notifier.dart';
 import 'package:nanb_chat/features/chat/media_pipeline.dart';
 import 'package:nanb_chat/features/chat/models/chat_message.dart';
+import 'package:nanb_chat/features/chat/models/chunked_upload_session.dart';
+import 'package:nanb_chat/features/chat/services/chunked_media_uploader.dart';
+import 'package:nanb_chat/features/chat/services/media_chunk_source.dart';
 import 'package:nanb_chat/features/chat/models/message_kind.dart';
 import 'package:nanb_chat/features/chat/pending_upload_staging.dart';
 import 'package:nanb_chat/features/chat/services/sticker_marker.dart';
@@ -100,6 +103,67 @@ class _GatedMediaPipeline implements MediaPipeline {
   @override
   Future<List<int>> download(MediaDescriptor descriptor) async =>
       throw UnimplementedError('download not used in these tests');
+}
+
+/// Stand-in for the chunked uploader: records each upload session, can be gated
+/// or made to fail, and never touches the network.
+class _FakeChunkedUploader implements ChunkedMediaUploader {
+  bool autoComplete = true;
+  Object? throwOn;
+  int idCounter = 0;
+  final List<Completer<void>> _gates = [];
+
+  /// Sessions handed to [upload], in call order — the SAME object across a retry
+  /// means the upload resumes rather than starting over.
+  final List<ChunkedUploadSession> sessions = [];
+
+  void releaseAll() {
+    while (_gates.isNotEmpty) {
+      _gates.removeAt(0).complete();
+    }
+  }
+
+  @override
+  Future<MediaDescriptor> upload({
+    required MessageKind kind,
+    required MediaChunkSource source,
+    required String mimeType,
+    required ChunkedUploadSession session,
+    String? filename,
+    List<String>? authorizedAccountIds,
+  }) async {
+    sessions.add(session);
+    if (!autoComplete) {
+      final c = Completer<void>();
+      _gates.add(c);
+      await c.future;
+    }
+    if (throwOn != null) throw throwOn!;
+    return MediaDescriptor(
+      kind: kind,
+      mediaId: 'large-${++idCounter}',
+      key: session.key,
+      sha256: List<int>.filled(32, 0xEF),
+      sizeBytes: await source.length(),
+      mimeType: mimeType,
+    );
+  }
+}
+
+/// A large file that is never actually read: the gated pipeline ignores it, and
+/// the test only needs its length and to see it released.
+class _FakeLargeSource implements MediaChunkSource {
+  bool released = false;
+
+  @override
+  Future<int> length() async => 300 * 1024 * 1024;
+
+  @override
+  Future<List<int>> read(int start, int end) async =>
+      throw UnimplementedError('the gated pipeline never reads');
+
+  @override
+  Future<void> release() async => released = true;
 }
 
 class _FakeWs implements WsClient {
@@ -196,7 +260,7 @@ class _FakeSupervisor extends ChangeNotifier implements WsReconnectSupervisor {
   void forceReconnect({String source = 'unknown'}) {}
 
   @override
-  Future<void> verifyConnectionOrReconnect() async {}
+  Future<void> verifyConnectionOrReconnect({Duration? backgroundedFor}) async {}
 
   @override
   void dispose() {
@@ -394,6 +458,7 @@ void main() {
   late SessionRepository sessions;
   late AppDatabaseInMemory db;
   late _GatedMediaPipeline media;
+  late _FakeChunkedUploader chunked;
   late ConversationsNotifier notifier;
 
   ConversationsNotifier buildNotifier() => ConversationsNotifier(
@@ -415,6 +480,7 @@ void main() {
           generator: _NoopVideoThumbnailGenerator(),
         ),
         pendingUploadStaging: PendingUploadStagingInMemory(),
+        chunkedUploader: chunked,
       );
 
   setUp(() async {
@@ -426,6 +492,7 @@ void main() {
     crypto = _PassthroughCrypto();
     supervisor = _FakeSupervisor(ws: ws, sessions: sessions);
     media = _GatedMediaPipeline();
+    chunked = _FakeChunkedUploader();
     notifier = buildNotifier();
     await sessions.save(session);
     await notifier.connect();
@@ -850,5 +917,123 @@ void main() {
       expect(retried.mediaId, isNotNull);
     });
   });
-}
 
+  group('large video (chunked) send', () {
+    Future<String> openConvo() => notifier.startConversation(
+          myDeviceId: myDevice,
+          username: peer,
+        );
+
+    test('the bubble shows uploading with no media bytes held', () async {
+      chunked.autoComplete = false;
+      final convoId = await openConvo();
+
+      // ignore: unawaited_futures
+      notifier.sendLargeVideo(
+        conversationId: convoId,
+        myDeviceId: myDevice,
+        source: _FakeLargeSource(),
+        mimeType: 'video/mp4',
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      final m = notifier.byId(convoId)!.messages.single;
+      expect([m.kind, m.uploading], [MessageKind.video, true]);
+      expect(notifier.cachedMediaBytes(m), isNull);
+      chunked.releaseAll();
+      await notifier.waitForUploads(convoId);
+    });
+
+    test('a finished large send fills the descriptor and clears uploading',
+        () async {
+      final convoId = await openConvo();
+
+      await notifier.sendLargeVideo(
+        conversationId: convoId,
+        myDeviceId: myDevice,
+        source: _FakeLargeSource(),
+        mimeType: 'video/mp4',
+      );
+      await notifier.waitForUploads(convoId);
+
+      final m = notifier.byId(convoId)!.messages.single;
+      expect([m.uploading, m.failed, m.mediaId], [false, false, 'large-1']);
+    });
+
+    test('the picker copy is released once the send finishes', () async {
+      final convoId = await openConvo();
+      final source = _FakeLargeSource();
+
+      await notifier.sendLargeVideo(
+        conversationId: convoId,
+        myDeviceId: myDevice,
+        source: source,
+        mimeType: 'video/mp4',
+      );
+      await notifier.waitForUploads(convoId);
+
+      expect(source.released, isTrue);
+    });
+
+    test('a failed large send keeps its source for a retry', () async {
+      final convoId = await openConvo();
+      final source = _FakeLargeSource();
+      chunked.throwOn = Exception('network dropped');
+
+      await notifier.sendLargeVideo(
+        conversationId: convoId,
+        myDeviceId: myDevice,
+        source: source,
+        mimeType: 'video/mp4',
+      );
+      await notifier.waitForUploads(convoId);
+
+      expect(source.released, isFalse);
+    });
+
+    test('retrying a failed large send succeeds without cached bytes',
+        () async {
+      final convoId = await openConvo();
+      chunked.throwOn = Exception('network dropped');
+      await notifier.sendLargeVideo(
+        conversationId: convoId,
+        myDeviceId: myDevice,
+        source: _FakeLargeSource(),
+        mimeType: 'video/mp4',
+      );
+      await notifier.waitForUploads(convoId);
+      final outboxId = notifier.byId(convoId)!.messages.single.outboxId!;
+      chunked.throwOn = null;
+
+      final ok = await notifier.retryUpload(
+        conversationId: convoId,
+        outboxId: outboxId,
+      );
+      await notifier.waitForUploads(convoId);
+
+      expect([ok, notifier.byId(convoId)!.messages.single.failed],
+          [true, false]);
+    });
+
+    test('a retry resumes with the same upload session', () async {
+      final convoId = await openConvo();
+      chunked.throwOn = Exception('network dropped');
+      await notifier.sendLargeVideo(
+        conversationId: convoId,
+        myDeviceId: myDevice,
+        source: _FakeLargeSource(),
+        mimeType: 'video/mp4',
+      );
+      await notifier.waitForUploads(convoId);
+      final outboxId = notifier.byId(convoId)!.messages.single.outboxId!;
+      chunked.throwOn = null;
+
+      await notifier.retryUpload(conversationId: convoId, outboxId: outboxId);
+      await notifier.waitForUploads(convoId);
+
+      expect(identical(chunked.sessions.first, chunked.sessions.last),
+          isTrue);
+    });
+  });
+}

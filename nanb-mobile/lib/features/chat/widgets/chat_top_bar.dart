@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
 import '../media_pipeline.dart';
 import 'avatar_image.dart';
+import 'chat_back_button.dart';
+import 'chat_header_actions.dart';
 
-/// Translated from the design's `ChatTopBar`. Back arrow + avatar + name +
-/// sub-line + verified shield + overflow.
+/// The chat header: back button, avatar + name (+ sub-line and verified
+/// shield), and the call / menu pill.
 class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
   const ChatTopBar({
     super.key,
@@ -47,14 +48,13 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback? onTitleTap;
 
   /// Places a voice call. Non-null only for a callable 1:1 (accepted,
-  /// non-blocked); renders a phone button before the overflow menu.
+  /// non-blocked).
   final VoidCallback? onCall;
 
-  /// Places a video call. Same gating as [onCall]; renders a camera button.
+  /// Places a video call. Same gating as [onCall].
   final VoidCallback? onVideoCall;
 
-  /// Overflow (⋮) menu entries: label → action. Empty map renders the icon
-  /// disabled (it was a dead `onPressed: () {}` placeholder before).
+  /// Overflow (⋮) menu entries: label → action. Empty map hides the button.
   final Map<String, VoidCallback> menuActions;
 
   @override
@@ -64,22 +64,15 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) {
     final t = DesignTokens.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: t.surface,
-        border: Border(bottom: BorderSide(color: t.border)),
-      ),
+      color: t.bg,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
           if (showBack) ...[
-            IconButton(
-              icon: Icon(Icons.arrow_back, color: t.text),
-              iconSize: 22,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
+            ChatBackButton(
               onPressed: onBack ?? () => Navigator.of(context).maybePop(),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 24),
           ],
           Expanded(
             child: InkWell(
@@ -93,15 +86,14 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: t.surfaceAlt,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: t.border),
+                        shape: BoxShape.circle,
                       ),
                       child:
                           Icon(Icons.group_outlined, size: 16, color: t.textMuted),
                     )
                   else
                     AvatarImage(name: name, descriptor: avatar, size: 32),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 9),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -116,7 +108,8 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 14,
-                                  fontWeight: FontWeight.w500,
+                                  height: 20 / 14,
+                                  fontWeight: FontWeight.w700,
                                   color: t.text,
                                 ),
                               ),
@@ -130,11 +123,7 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
                         if (sub != null)
                           Text(
                             sub!,
-                            style: monoStyle(
-                              fontSize: 10,
-                              color: t.textMuted,
-                              letterSpacing: 0.3,
-                            ),
+                            style: TextStyle(fontSize: 12, color: t.textMuted),
                           ),
                       ],
                     ),
@@ -143,52 +132,12 @@ class ChatTopBar extends StatelessWidget implements PreferredSizeWidget {
               ),
             ),
           ),
-          if (onVideoCall != null)
-            IconButton(
-              key: const ValueKey('chat-video-call-button'),
-              icon: Icon(Icons.videocam_outlined, color: t.text),
-              iconSize: 22,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
-              tooltip: 'Video call',
-              onPressed: onVideoCall,
-            ),
-          if (onCall != null)
-            IconButton(
-              key: const ValueKey('chat-call-button'),
-              icon: Icon(Icons.call, color: t.text),
-              iconSize: 20,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
-              tooltip: 'Voice call',
-              onPressed: onCall,
-            ),
-          if (menuActions.isEmpty)
-            IconButton(
-              icon: Icon(Icons.more_vert, color: t.textFaint),
-              iconSize: 20,
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(),
-              onPressed: null,
-            )
-          else
-            PopupMenuButton<String>(
-              icon: Icon(Icons.more_vert, color: t.textMuted),
-              iconSize: 20,
-              padding: const EdgeInsets.all(4),
-              color: t.surface,
-              onSelected: (label) => menuActions[label]?.call(),
-              itemBuilder: (context) => [
-                for (final label in menuActions.keys)
-                  PopupMenuItem<String>(
-                    value: label,
-                    child: Text(
-                      label,
-                      style: TextStyle(fontSize: 13, color: t.text),
-                    ),
-                  ),
-              ],
-            ),
+          const SizedBox(width: 8),
+          ChatHeaderActions(
+            onCall: onCall,
+            onVideoCall: onVideoCall,
+            menuActions: menuActions,
+          ),
         ],
       ),
     );

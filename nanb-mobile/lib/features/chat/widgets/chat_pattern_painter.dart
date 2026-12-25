@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 
@@ -47,7 +48,24 @@ class ChatPatternPainter extends CustomPainter {
         _paintWaves(canvas, size);
       case ChatPattern.stars:
         _paintStars(canvas, size);
+      case ChatPattern.microDots:
+        _paintMicroDots(canvas, size);
     }
+  }
+
+  void _paintMicroDots(Canvas canvas, Size size) {
+    const step = 16.0;
+    canvas.drawPoints(
+      PointMode.points,
+      [
+        for (var y = step / 2; y < size.height; y += step)
+          for (var x = step / 2; x < size.width; x += step) Offset(x, y),
+      ],
+      Paint()
+        ..color = ink
+        ..strokeWidth = 1.5
+        ..strokeCap = StrokeCap.round,
+    );
   }
 
   void _drawRotated(Canvas canvas, TextPainter tp, Offset center, double angle) {

@@ -9,6 +9,7 @@ import '../../core/platform/call_window.dart';
 import 'call_banner.dart';
 import 'call_screen.dart';
 import 'call_tones.dart';
+import 'group_call_overlay_layer.dart';
 import 'models/call_session.dart';
 
 /// Wraps the app's content and overlays the full-screen [CallScreen] above it
@@ -169,6 +170,8 @@ class _CallOverlayState extends ConsumerState<CallOverlay> {
                   setState(() => _minimizedCallId = session.callId),
             ),
           ),
+        // A group call (never live at the same time as a 1:1 one).
+        const GroupCallOverlayLayer(),
       ],
     );
   }

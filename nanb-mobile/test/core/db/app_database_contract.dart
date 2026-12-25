@@ -4,6 +4,7 @@ import 'contract/conversation_contract.dart';
 import 'contract/group_and_crypto_contract.dart';
 import 'contract/message_contract.dart';
 import 'contract/retention_contract.dart';
+import 'contract/topic_contract.dart';
 
 /// Behavioural contract every [AppDatabase] implementation must satisfy.
 /// [create] must return a FRESH, empty, not-yet-opened database each call.
@@ -15,4 +16,5 @@ void runAppDatabaseContract(AppDatabase Function() create) {
   runMessageContract(create);
   runRetentionContract(create);
   runGroupAndCryptoContract(create);
+  runTopicContract(create);
 }

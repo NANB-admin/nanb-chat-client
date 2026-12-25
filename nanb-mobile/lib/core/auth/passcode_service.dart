@@ -1,9 +1,9 @@
 import 'dart:convert';
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
 
+import '../crypto/off_ui_thread.dart';
 import '../platform/monotonic_clock.dart';
 import '../secure_storage/secure_storage.dart';
 
@@ -198,7 +198,7 @@ class PasscodeService {
     // background isolate so the lock screen doesn't freeze on every unlock. The
     // captured `pin` (String) + `salt` (List<int>) are sendable; `_pbkdf2` is
     // static so `this` is not captured.
-    return Isolate.run(() async {
+    return runOffUiThread(() async {
       final key = await _pbkdf2.deriveKey(
         secretKey: SecretKey(utf8.encode(pin)),
         nonce: salt,

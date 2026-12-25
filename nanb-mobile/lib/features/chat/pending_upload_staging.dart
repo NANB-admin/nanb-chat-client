@@ -42,6 +42,13 @@ abstract class PendingUploadStaging {
   Future<List<String>> listStagedOutboxIds();
 }
 
+/// The staging to use on this platform. A browser has no documents directory
+/// (and no `dart:io` files), so the web build keeps pending uploads in memory:
+/// a tab reload loses an upload that was still in flight, which is the
+/// acceptable price of being able to send media from the browser at all.
+PendingUploadStaging pendingUploadStagingFor({required bool isWeb}) =>
+    isWeb ? PendingUploadStagingInMemory() : PendingUploadStagingImpl();
+
 /// Production implementation backed by `getApplicationDocumentsDirectory()`.
 /// Excluded from unit-test coverage (third-party I/O glue per project
 /// policy); contract is covered by tests against [PendingUploadStagingImpl]

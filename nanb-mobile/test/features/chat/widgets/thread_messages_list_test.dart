@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/app/design_tokens.dart';
@@ -9,6 +10,7 @@ import 'package:nanb_chat/features/chat/models/group_member.dart';
 import 'package:nanb_chat/features/chat/models/message_kind.dart';
 import 'package:nanb_chat/features/chat/widgets/chat_atoms.dart';
 import 'package:nanb_chat/features/chat/widgets/message_bubble.dart';
+import 'package:nanb_chat/features/chat/widgets/new_messages_divider.dart';
 import 'package:nanb_chat/features/chat/widgets/sender_name_label.dart';
 import 'package:nanb_chat/features/chat/widgets/thread_messages_list.dart';
 import 'package:nanb_chat/features/chat/widgets/typing_bubble.dart';
@@ -63,11 +65,13 @@ Widget _host(
   bool peerTyping = false,
   ValueChanged<ChatMessage>? onEdit,
   _NoopNotifier? notifier,
+  String? firstUnreadId,
 }) =>
     MaterialApp(
       theme: buildLightTheme(),
       home: Scaffold(
         body: MessagesList(
+          firstUnreadId: firstUnreadId,
           messages: messages,
           hasMoreOlderMessages: false,
           scrollController: ScrollController(),
@@ -265,7 +269,22 @@ void main() {
     });
   });
 
-  group('MessagesList editing', () {
+  group('right-click on a message', () {
+  testWidgets('opens the same actions as a long-press', (tester) async {
+    await tester.pumpWidget(_host([_ownMsg()]));
+    await tester.pump();
+
+    await tester.tap(
+      find.text('my words'),
+      buttons: kSecondaryButton,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reply'), findsOneWidget);
+  });
+});
+
+group('MessagesList editing', () {
     testWidgets('offers Edit on my recent text message', (tester) async {
       await tester.pumpWidget(_host([_ownMsg()], onEdit: (_) {}));
       await tester.pump();
@@ -427,6 +446,30 @@ void main() {
       await tester.tap(find.text('the original question'));
 
       expect(find.text('the original question'), findsOneWidget);
+    });
+  });
+
+  group('MessagesList new messages divider', () {
+    List<ChatMessage> messages() => [
+          _textMsg(body: 'seen', ts: DateTime(2026, 1, 1, 10), envelopeId: 'a'),
+          _textMsg(body: 'fresh', ts: DateTime(2026, 1, 1, 11), envelopeId: 'b'),
+        ];
+
+    testWidgets('sits between the last read and the first unread message',
+        (tester) async {
+      await tester.pumpWidget(_host(messages(), firstUnreadId: 'b'));
+      await tester.pump();
+
+      final divider = tester.getCenter(find.byType(NewMessagesDivider)).dy;
+      expect(tester.getCenter(find.text('seen')).dy, lessThan(divider));
+      expect(tester.getCenter(find.text('fresh')).dy, greaterThan(divider));
+    });
+
+    testWidgets('is absent when there is no unread message', (tester) async {
+      await tester.pumpWidget(_host(messages()));
+      await tester.pump();
+
+      expect(find.byType(NewMessagesDivider), findsNothing);
     });
   });
 }

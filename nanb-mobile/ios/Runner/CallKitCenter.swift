@@ -96,6 +96,25 @@ final class CallKitCenter: NSObject {
         }
     }
 
+    /// A "stop ringing" VoIP push. iOS requires EVERY VoIP push to be reported to
+    /// CallKit as an incoming call, so report a throwaway call and end it at once
+    /// — the same rule the duplicate-ring path above follows. The REAL ring, if
+    /// any, is deliberately left alone here: only the app knows whether that call
+    /// is still merely ringing or was already answered on this phone, and a
+    /// cancel must never hang up an answered call. Dart decides and then calls
+    /// [endCall].
+    func reportCancelPush(completion: (() -> Void)? = nil) {
+        let id = UUID()
+        provider.reportNewIncomingCall(with: id, update: callUpdate(callerName: "")) { [weak self] error in
+            NSLog("NANBCALL cancel push reported (error: %@)",
+                  error.map { String(describing: $0) } ?? "none")
+            if error == nil {
+                self?.provider.reportCall(with: id, endedAt: Date(), reason: .answeredElsewhere)
+            }
+            completion?()
+        }
+    }
+
     private func callUpdate(callerName: String) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.localizedCallerName = callerName.isEmpty ? "Chat" : callerName

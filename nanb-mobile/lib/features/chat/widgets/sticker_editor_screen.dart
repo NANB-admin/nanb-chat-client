@@ -6,8 +6,10 @@ import 'package:flutter/rendering.dart';
 
 import '../../../app/design_tokens.dart';
 import '../models/sticker_image.dart';
+import '../services/animated_image_probe.dart';
 import '../services/sticker_cutter.dart';
 import '../services/sticker_normalizer.dart';
+import 'confirm_flatten_sticker_dialog.dart';
 import 'lasso_painter.dart';
 
 /// Opens the sticker editor over [bytes] and resolves to the finished image, or
@@ -31,9 +33,12 @@ Future<StickerImage?> editSticker(
 /// is what the sticker contains, so pinching and dragging the image is the
 /// cropping gesture. "Cut out" mode lets the user trace around the part they
 /// want with a finger; everything outside the outline becomes transparent. The
-/// result is a PNG at the sticker size (transparency is kept). "Use original" skips editing and hands back the untouched bytes, which
-/// is also how an animated GIF/WebP stays animated (editing flattens it to one
-/// frame).
+/// result is a PNG at the sticker size (transparency is kept). "Use original"
+/// skips editing and hands back the untouched bytes.
+///
+/// Editing flattens an animated GIF/WebP to one frame, so "Done" on an
+/// untouched animation also hands back the original, and on an edited one asks
+/// first.
 class StickerEditorScreen extends StatefulWidget {
   const StickerEditorScreen({
     super.key,
@@ -52,6 +57,7 @@ class _StickerEditorScreenState extends State<StickerEditorScreen> {
   final GlobalKey _frameKey = GlobalKey();
   final TransformationController _view = TransformationController();
   late final Uint8List _bytes = Uint8List.fromList(widget.bytes);
+  late final Future<bool> _animated = isAnimatedImage(_bytes);
 
   int _quarterTurns = 0;
   bool _flipped = false;
@@ -62,6 +68,13 @@ class _StickerEditorScreenState extends State<StickerEditorScreen> {
 
   /// The traced outline, in frame (logical pixel) coordinates.
   List<Offset> _outline = const [];
+
+  /// Whether Done would produce something other than the picture as opened.
+  bool get _edited =>
+      _quarterTurns % 4 != 0 ||
+      _flipped ||
+      _view.value != Matrix4.identity() ||
+      (_cutMode && _outline.length >= StickerCutter.minPoints);
 
   @override
   void dispose() {
@@ -110,6 +123,14 @@ class _StickerEditorScreenState extends State<StickerEditorScreen> {
     setState(() => _busy = true);
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
+    if (await _animated) {
+      if (!mounted) return;
+      if (!_edited) return _useOriginal();
+      if (!await confirmFlattenSticker(context) || !mounted) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+    }
     try {
       final boundary = _frameKey.currentContext!.findRenderObject()!
           as RenderRepaintBoundary;

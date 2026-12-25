@@ -1,7 +1,7 @@
 name: nanb_chat
 description: "NANb Chat — privacy-focused secure messenger (mobile client)."
 publish_to: 'none'
-version: 1.0.0+56
+version: 1.0.0+97
 
 environment:
   sdk: ^3.11.5
@@ -20,7 +20,7 @@ dependencies:
   # WiFi<->cellular handoff or regained connectivity, so a half-open socket
   # left on a gone interface doesn't silently swallow sends until the next
   # server ping timeout. See lib/core/network/connectivity_reconnector.dart.
-  connectivity_plus: ^6.1.0
+  connectivity_plus: ^7.3.0
   # SOCKS5 client so the app can route HTTP + the WebSocket through a local
   # Tor proxy (e.g. Orbot's 127.0.0.1:9050) without relying on an OS-level
   # transparent proxy. See lib/core/network/socks_proxy.dart.
@@ -37,6 +37,7 @@ dependencies:
   image_picker: ^1.1.2
   file_picker: ^8.1.4
   archive: ^4.0.9
+  xml: ^6.5.0
   video_player: ^2.9.2
   video_thumbnail: ^0.5.3
   flutter_sound: ^9.0.0
@@ -61,6 +62,16 @@ dependencies:
   package_info_plus: ^8.3.0
   # Browser APIs (IndexedDB, WebCrypto) for the web client's platform layer.
   web: ^1.1.0
+  pasteboard: ^0.6.0
+  flutter_svg: ^2.5.1
+
+# video_thumbnail 0.5.6 still calls jcenter(), removed in Gradle 9. See
+# third_party/video_thumbnail/NANB_VENDORED.md.
+dependency_overrides:
+  video_thumbnail:
+    path: third_party/video_thumbnail
+  just_audio:
+    path: third_party/just_audio
 
 dev_dependencies:
   flutter_test:
@@ -91,6 +102,15 @@ flutter:
     # The Chat app mark, shown in-app on neutral loading screens — e.g. the
     # chat thread's "reconnecting" state.
     - assets/icon/app_icon_foreground.png
+    # Heroicons (MIT) glyphs exported from the Figma redesign.
+    - assets/icons/
+    # Colour emoji for the WEB build only, loaded lazily at runtime (see
+    # lib/app/web_emoji_font.dart) — NOT in the fonts: manifest, which would make
+    # every page load wait for its 4.5 MB. OFL-1.1.
+    - assets/fonts/NotoColorEmoji.ttf
+    - assets/fonts/OFL-NotoColorEmoji.txt
+    # The new-message chime the WEB build plays (see incoming_chime.dart).
+    - assets/sounds/chime.wav
     # Bundled sticker packs: Microsoft's Fluent Emoji (3D), MIT-licensed — the
     # license text ships alongside as the MIT terms require. A directory entry
     # is not recursive, so each pack folder is listed; a new pack needs a line.
@@ -121,6 +141,11 @@ flutter:
         - asset: assets/fonts/Roboto-Regular.ttf
         - asset: assets/fonts/Roboto-Bold.ttf
           weight: 700
+    # Arabic script for the WEB build (phones use their system fonts): the
+    # browser may not fetch Google's fallback fonts. OFL-1.1.
+    - family: NotoNaskhArabic
+      fonts:
+        - asset: assets/fonts/NotoNaskhArabic-Regular.ttf
     - family: Inter
       fonts:
         - asset: assets/fonts/Inter-Variable.ttf

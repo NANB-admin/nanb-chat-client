@@ -6,6 +6,7 @@ import '../models/chat_message.dart';
 import '../models/conversation_kind.dart';
 import '../../../core/push/push_kind.dart';
 import '../models/message_control.dart';
+import 'control_target_resolver.dart';
 import 'notifier_service_host.dart';
 
 /// Owns emoji reactions: toggle the current user's reaction (applied locally,
@@ -47,6 +48,7 @@ class ReactionService {
     );
     final control = MessageControl.reaction(
       targetEnvelopeId: targetEnvelopeId,
+      targetCid: target.clientMsgId,
       emoji: emoji,
       remove: remove,
     ).encode();
@@ -130,17 +132,19 @@ class ReactionService {
           '';
     }
     if (reactor.isEmpty) return;
-    final target = live.messages
-        .where((m) => m.envelopeId == control.targetEnvelopeId)
-        .firstOrNull;
-    final peerAddedToMine = target != null &&
-        target.mine &&
+    final target = await ControlTargetResolver(_host).find(
+      conversationId,
+      envelopeId: control.targetEnvelopeId,
+      clientMsgId: control.targetCid,
+    );
+    if (target == null) return;
+    final peerAddedToMine = target.mine &&
         reactor != await _host.currentAccountId() &&
         !control.reactionRemove &&
         target.reactions[reactor] != control.reactionEmoji;
     await mutateLocked(
       conversationId,
-      control.targetEnvelopeId,
+      target.envelopeId,
       reactor,
       control.reactionEmoji!,
       control.reactionRemove,

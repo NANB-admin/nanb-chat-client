@@ -4,13 +4,11 @@ import 'package:nanb_chat/features/settings/models/push_blocker.dart';
 import 'package:nanb_chat/features/settings/models/push_delivery_status.dart';
 
 PushDeliveryStatus status({
-  bool app = true,
   bool fcm = true,
   PushPermission permission = PushPermission.granted,
   bool? token = true,
 }) =>
     PushDeliveryStatus(
-      appNotificationsEnabled: app,
       pushOverFcmEnabled: fcm,
       permission: permission,
       hasServerToken: token,
@@ -22,11 +20,7 @@ void main() {
       expect(status().blocker, PushBlocker.none);
     });
 
-    test('reports the in-app notifications toggle first', () {
-      expect(status(app: false).blocker, PushBlocker.appNotificationsOff);
-    });
-
-    test('reports push-over-FCM when the notifications toggle is on', () {
+    test('reports push-over-FCM when it is off', () {
       expect(status(fcm: false).blocker, PushBlocker.pushOverFcmOff);
     });
 
@@ -34,15 +28,14 @@ void main() {
       // The later gates only LOOK broken because an earlier one is off, so
       // naming a later one would send the user to fix the wrong thing.
       final s = status(
-        app: false,
         fcm: false,
         permission: PushPermission.denied,
         token: false,
       );
-      expect(s.blocker, PushBlocker.appNotificationsOff);
+      expect(s.blocker, PushBlocker.pushOverFcmOff);
     });
 
-    test('reports a denied OS permission once both toggles are on', () {
+    test('reports a denied OS permission once push is on', () {
       expect(status(permission: PushPermission.denied).blocker,
           PushBlocker.osPermissionDenied);
     });

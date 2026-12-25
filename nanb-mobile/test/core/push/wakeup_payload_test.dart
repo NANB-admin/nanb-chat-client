@@ -49,6 +49,17 @@ void main() {
       expect(p!.sealedPayload, [1, 2, 3, 4]);
     });
 
+    test('call_cancel is recognised as a stop-ringing wakeup', () {
+      final p = WakeupPayload.tryParse({
+        'envelope_id': 'e',
+        'conversation_id': 'c',
+        'push_kind': 'call_cancel',
+      });
+      expect(p!.isCallCancel, isTrue);
+      expect(p.isCall, isFalse);
+      expect(p.isSilent, isFalse);
+    });
+
     test('sealedPayload is empty when absent or malformed', () {
       final absent = WakeupPayload.tryParse(
           {'envelope_id': 'e', 'conversation_id': 'c'});

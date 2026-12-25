@@ -3,6 +3,7 @@ import 'dart:async';
 import '../models/chat_message.dart';
 import '../models/message_control.dart';
 import '../models/message_kind.dart';
+import 'control_target_resolver.dart';
 import 'notifier_service_host.dart';
 
 /// Owns editing the text of a message you already sent: applies the edit on this
@@ -49,6 +50,7 @@ class MessageEditService {
 
     final control = MessageControl.edit(
       targetEnvelopeId: target.envelopeId,
+      targetCid: target.clientMsgId,
       text: text,
     ).encode();
     // Peer (relayed to the peer's devices) + our own other devices.
@@ -70,24 +72,19 @@ class MessageEditService {
   }) async {
     final text = control.editedText;
     if (text == null) return;
-    final target = await _find(conversationId, control.targetEnvelopeId);
+    final senderIsMe = await _host.isMyDeviceWarm(senderDeviceId, myDeviceId);
+    final target = await ControlTargetResolver(_host).find(
+      conversationId,
+      envelopeId: control.targetEnvelopeId,
+      clientMsgId: control.targetCid,
+      // Only the author's side may rewrite a message.
+      accepts: (m) =>
+          m.mine == senderIsMe &&
+          (senderIsMe || m.senderDeviceId == senderDeviceId),
+    );
     if (target == null || target.kind != MessageKind.text) return;
 
-    final senderIsMe = await _host.isMyDeviceWarm(senderDeviceId, myDeviceId);
-    if (senderIsMe != target.mine) return; // not the author's side
-    if (!senderIsMe && target.senderDeviceId != senderDeviceId) return;
-
     await _applyLocked(conversationId, target.envelopeId, text);
-  }
-
-  Future<ChatMessage?> _find(String conversationId, String envelopeId) async {
-    final live = _host.conversation(conversationId);
-    if (live != null) {
-      for (final m in live.messages) {
-        if (m.envelopeId == envelopeId) return m;
-      }
-    }
-    return _host.db.getMessage(envelopeId);
   }
 
   /// Stores [text] on the message (dropping its link card, which described the

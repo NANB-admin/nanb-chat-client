@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/design_tokens.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 
 /// Neutral branded splash shown at cold start while a returning user's session
 /// and native MLS store load. It replaces the old flash of the signed-out
@@ -23,7 +23,7 @@ class ResumingScreen extends StatelessWidget {
           children: [
             Text(
               'Chat',
-              style: monoStyle(fontSize: 14, color: t.accent, letterSpacing: 4),
+              style: interStyle(fontSize: 14, color: t.accent, letterSpacing: 4),
             ),
             const SizedBox(height: 20),
             SizedBox(

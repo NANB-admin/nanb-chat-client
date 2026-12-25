@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../../../features/chat/models/chat_message.dart';
 import '../../../../features/chat/models/link_preview.dart';
 import '../../../../features/chat/models/message_kind.dart';
+import '../../codecs/placement_row_codec.dart';
 import '../models/web_row.dart';
 import 'row_values.dart';
 
@@ -47,6 +48,7 @@ abstract final class MessageRowCodec {
         'view_once': RowValues.boolInt(m.viewOnce),
         'view_once_opened_at':
             m.viewOnceOpenedAt?.toUtc().millisecondsSinceEpoch,
+        ...PlacementRowCodec.encode(m.placement),
       };
 
   static ChatMessage decode(WebRow row) {
@@ -55,6 +57,7 @@ abstract final class MessageRowCodec {
     final waveform = row['voice_waveform'];
     final pendingKey = row['pending_upload_key'];
     return ChatMessage(
+      placement: PlacementRowCodec.decode(row),
       envelopeId: row['envelope_id'] as String,
       conversationId: row['conversation_id'] as String,
       senderDeviceId: row['sender_device_id'] as String,

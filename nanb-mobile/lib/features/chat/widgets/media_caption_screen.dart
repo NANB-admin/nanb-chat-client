@@ -1,25 +1,18 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
 
-/// Preview an image or animated GIF and return its caption only on Send.
+/// Preview a video or file and return its caption only on Send. Photos and GIFs
+/// use `PhotoConfirmSheet`.
 class MediaCaptionScreen extends StatefulWidget {
   const MediaCaptionScreen({
     super.key,
-    this.bytes,
-    this.preview,
-    this.title = 'Send image',
+    required this.preview,
+    this.title = 'Send file',
     this.initialCaption = '',
-  }) : assert(bytes != null || preview != null,
-            'give either image bytes or a custom preview');
+  });
 
-  /// Image/GIF bytes to preview. Null when [preview] is supplied instead.
-  final Uint8List? bytes;
-
-  /// Custom preview for media that isn't an inline image (a file or a video).
-  final Widget? preview;
+  final Widget preview;
   final String title;
   final String initialCaption;
 
@@ -53,15 +46,7 @@ class _MediaCaptionScreenState extends State<MediaCaptionScreen> {
         child: Column(
           children: [
             Expanded(
-              child: Center(
-                child: widget.preview ??
-                    Image.memory(
-                      widget.bytes!,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) =>
-                          const Text('Preview unavailable'),
-                    ),
-              ),
+              child: Center(child: widget.preview),
             ),
             Padding(
               padding: const EdgeInsets.all(12),

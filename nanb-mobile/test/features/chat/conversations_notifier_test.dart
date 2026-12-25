@@ -14,6 +14,7 @@ import 'package:nanb_chat/core/crypto/decrypt_mls_result.dart';
 import 'package:nanb_chat/core/crypto/mls_exceptions.dart';
 import 'package:nanb_chat/core/crypto/sealed_envelope.dart';
 import 'package:nanb_chat/core/crypto/sealed_inner.dart';
+import 'package:nanb_chat/features/chat/services/lost_message_recovery.dart';
 import 'package:nanb_chat/core/db/app_database.dart';
 import 'package:nanb_chat/core/models/account.dart';
 import 'package:nanb_chat/core/models/device.dart';
@@ -35,6 +36,7 @@ import 'package:nanb_chat/features/chat/services/temp_media_store.dart';
 import 'package:nanb_chat/features/chat/video/video_thumbnail_generator.dart';
 import 'package:nanb_chat/features/chat/video/video_thumbnail_loader.dart';
 import 'package:nanb_chat/features/chat/models/chat_message.dart';
+import 'package:nanb_chat/features/chat/models/client_msg_id_header.dart';
 import 'package:nanb_chat/features/chat/models/history_backfill.dart';
 import 'package:nanb_chat/features/chat/models/reply_ref.dart';
 import 'package:nanb_chat/features/calls/models/call_signal.dart';
@@ -216,6 +218,26 @@ class _FakeWs implements WsClient {
 /// the corresponding events without touching the WS, so tests of the
 /// notifier's reaction to those events don't have to wrangle a fresh
 /// connect lifecycle.
+/// An in-memory database whose open() waits until [release] is called, to prove
+/// what connect() does while the disk load is still in flight.
+class _GatedOpenDatabase extends AppDatabaseInMemory {
+  final Completer<void> _gate = Completer<void>();
+
+  void release() => _gate.complete();
+
+  @override
+  Future<void> open({
+    required String masterKeyHex,
+    bool recreateIfUnreadable = false,
+  }) async {
+    await _gate.future;
+    return super.open(
+      masterKeyHex: masterKeyHex,
+      recreateIfUnreadable: recreateIfUnreadable,
+    );
+  }
+}
+
 class _FakeSupervisor extends ChangeNotifier implements WsReconnectSupervisor {
   _FakeSupervisor({required this.wsClient, required this.sessions});
 
@@ -271,7 +293,7 @@ class _FakeSupervisor extends ChangeNotifier implements WsReconnectSupervisor {
   void forceReconnect({String source = 'unknown'}) {}
 
   @override
-  Future<void> verifyConnectionOrReconnect() async {}
+  Future<void> verifyConnectionOrReconnect({Duration? backgroundedFor}) async {}
 
   void emitReconnected() {
     _state = ConnectionState.connected;
@@ -752,6 +774,18 @@ String _stripCid(List<int> ciphertext) {
   if (!s.startsWith('{"_cid"')) return s;
   final nl = s.indexOf('\n');
   return nl < 0 ? s : s.substring(nl + 1);
+}
+
+/// Acks leave in batches: one sent right after another waits out the batching
+/// window (AckBatcher, 150 ms) before it reaches the server.
+Future<void> pumpAckWindow() =>
+    Future<void>.delayed(const Duration(milliseconds: 200));
+
+/// Delivered receipts are coalesced per conversation: one that follows another
+/// within the batching window (DeliveredReceiptBatcher, 250 ms) waits it out.
+Future<void> pumpReceiptWindow() async {
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+  await pumpEventQueue();
 }
 
 void main() {
@@ -1281,6 +1315,27 @@ void main() {
       expect(notifier.manuallySignedOut, isFalse);
     });
 
+    test(
+        'a new session after the old one died reconnects with the new '
+        'credentials', () async {
+      // Revoked while open, then linked again: the notifier still thought it
+      // was connected, so connect() returned early and the socket kept the
+      // dead credentials ("Connecting..." until a reload).
+      await sessions.save(session);
+      await notifier.connect();
+      await sessions.save(const JwtSession(
+        accountId: 'acc-1',
+        deviceId: 'dev-new',
+        jwt: 'new-jwt',
+        username: 'nass',
+      ));
+
+      notifier.clearSignedOutForNewSession();
+      await notifier.connect();
+
+      expect(ws.connectedJwt, equals('new-jwt'));
+    });
+
     test('clearSignedOutForNewSession notifies so the router re-evaluates',
         () async {
       // The caller navigates immediately afterwards, so the redirect must see
@@ -1465,6 +1520,49 @@ void main() {
       final msg = notifier.byId(convoId)!.messages.last;
       expect(msg.failed, isFalse);
       expect(msg.envelopeId, equals('env-late'));
+    });
+
+    group('a chat with yourself', () {
+      Future<String> startSelfChat() async {
+        await sessions.save(session);
+        await notifier.connect();
+        when(() => api.lookupAccount('me')).thenAnswer(
+            (_) async => _peerAccount(accountId: 'me-acc', username: 'me'));
+        when(() => api.ackMessages(any())).thenAnswer((_) async => 1);
+        return notifier.startConversation(
+            myDeviceId: _myDeviceId, username: 'me');
+      }
+
+      test('a sent message is no longer waiting for the server', () async {
+        final convoId = await startSelfChat();
+
+        await notifier.sendMessage(
+            conversationId: convoId, myDeviceId: _myDeviceId, text: 'a note');
+        await pumpEventQueue();
+
+        final msg = notifier.byId(convoId)!.messages.last;
+        expect(msg.outboxId, isEmpty);
+      });
+
+      test('a sent message is not marked failed', () async {
+        final convoId = await startSelfChat();
+
+        await notifier.sendMessage(
+            conversationId: convoId, myDeviceId: _myDeviceId, text: 'a note');
+        await pumpEventQueue();
+
+        expect(notifier.byId(convoId)!.messages.last.failed, isFalse);
+      });
+
+      test('a sent message is not submitted to the server', () async {
+        final convoId = await startSelfChat();
+
+        await notifier.sendMessage(
+            conversationId: convoId, myDeviceId: _myDeviceId, text: 'a note');
+        await pumpEventQueue();
+
+        verifyNever(() => api.submitMessage(any()));
+      });
     });
 
     test('a 1:1 send hitting account_not_found re-resolves the peer + retries',
@@ -1677,6 +1775,153 @@ void main() {
       expect(m1.serverTs.isBefore(m2.serverTs), isTrue);
       final loaded = await db.loadMessages(convoId, limit: 50);
       expect(loaded.map((m) => m.envelopeId), containsAll(['hist-1', 'hist-2']));
+    });
+
+    /// A message we hold as `my-copy`; the sender knows it by another id.
+    String seedPeerMessage({String? pinned}) {
+      final convoId = seedMlsConvoBf();
+      notifier.seed(notifier.byId(convoId)!.copyWith(
+        pinnedEnvelopeId: pinned,
+        messages: [
+          ChatMessage(
+            envelopeId: 'my-copy',
+            conversationId: convoId,
+            senderDeviceId: 'peer-dev',
+            body: 'original',
+            serverTs: DateTime.utc(2026, 11, 7),
+            mine: false,
+            clientMsgId: 'cid-1',
+          ),
+        ],
+      ));
+      return convoId;
+    }
+
+    Future<void> receive(String convoId, String wireBody) async {
+      ws.push(_envelope(
+        envelopeId: 'carrier-in',
+        conversationId: convoId,
+        senderDeviceId: 'peer-dev',
+        envelopeType: EnvelopeType.mlsApplication,
+        ciphertext: utf8.encode(wireBody),
+      ));
+      await pumpEventQueue();
+    }
+
+    test('unsends a message named by the sender copy id and client id',
+        () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(convoId,
+          '{"_control":"unsend","target":"their-copy","cid":"cid-1"}');
+
+      expect(notifier.byId(convoId)!.messages, isEmpty);
+    });
+
+    test('pins our copy of a message pinned under another id', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(
+          convoId, '{"_control":"pin","target":"their-copy","cid":"cid-1"}');
+
+      expect(notifier.byId(convoId)!.pinnedEnvelopeId, 'my-copy');
+    });
+
+    test('unpins our copy of a message unpinned under another id', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage(pinned: 'my-copy');
+
+      await receive(convoId,
+          '{"_control":"pin","target":"their-copy","cid":"cid-1","remove":true}');
+
+      expect(notifier.byId(convoId)!.pinnedEnvelopeId, isNull);
+    });
+
+    test('drops a control from a newer app version instead of showing it',
+        () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(convoId, '{"_control":"from_the_future","x":1}');
+
+      expect(notifier.byId(convoId)!.messages, hasLength(1));
+    });
+
+    test('hides an extension header from a newer app version', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(
+          convoId, '{"_cid":"cid-2"}\n{"_ext":{"topic":"t1"}}\nsee you there');
+
+      expect(notifier.byId(convoId)!.messages.last.body, 'see you there');
+    });
+
+    test('files a message sent in a topic under that topic', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(
+          convoId, '{"_cid":"cid-2"}\n{"_ext":{"topic":"t1"}}\nsee you there');
+
+      expect(notifier.byId(convoId)!.messages.last.topicId, 't1');
+    });
+
+    test('moves our copy of a message moved on another device', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(
+          convoId,
+          '{"_control":"message_move","topic":"t1","ids":["cid-1"],'
+          '"t":5,"d":"peer-dev"}');
+
+      expect(
+          notifier
+              .byId(convoId)!
+              .messages
+              .firstWhere((m) => m.envelopeId == 'my-copy')
+              .topicId,
+          't1');
+    });
+
+    test('lists a topic the peer created', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+
+      await receive(
+          convoId,
+          '{"_control":"topic_upsert","topic":"t1","name":"Trip","by":"p",'
+          '"archived":false,"t":5,"d":"peer-dev"}');
+
+      expect(notifier.topics.topicsOf(convoId).map((t) => t.name), ['Trip']);
+    });
+
+    test('sends a message composed in an open topic with that topic', () async {
+      await connectWithKnownDevices();
+      final convoId = seedPeerMessage();
+      final submitted = <List<int>>[];
+      when(() => api.submitMessage(any())).thenAnswer((inv) async {
+        submitted.add(
+            (inv.positionalArguments.first as SubmitMessagePayload).ciphertext);
+        return SubmitMessageResult(
+            envelopeId: 'srv-env', serverTs: DateTime.utc(2026, 11, 8));
+      });
+      notifier.topics.setViewedTopic(convoId, 't1');
+
+      await notifier.sendMessage(
+          conversationId: convoId, myDeviceId: _myDeviceId, text: 'hi');
+      await pumpEventQueue();
+
+      final bodies = [
+        ...submitted,
+        for (final f in ws.sentFrames)
+          if (f['ciphertext'] case final List<Object?> bytes)
+            bytes.whereType<int>().toList(),
+      ].map((b) => utf8.decode(b, allowMalformed: true));
+      expect(bodies, contains(contains('{"_ext":{"topic":"t1"}}\nhi')));
     });
 
     test('skips a replayed message it already has under another envelope id',
@@ -2087,6 +2332,7 @@ void main() {
       ));
       await pumpEventQueue();
 
+      await pumpAckWindow();
       verify(() => api.ackMessages(any(that: contains('mls-dup')))).called(1);
     });
 
@@ -2304,6 +2550,71 @@ void main() {
       expect(msg.mine, isFalse);
     });
 
+    test('a delivered_receipt arriving without a seal is dropped and acked',
+        () async {
+      await connectWithKnownDevices();
+      final convoId = seedMlsConvoBf();
+      when(() => api.ackMessages(any())).thenAnswer((_) async => 1);
+
+      ws.push(_envelope(
+        envelopeId: 'bare-rcpt',
+        conversationId: convoId,
+        envelopeType: EnvelopeType.deliveredReceipt,
+        ciphertext: utf8.encode('x'),
+      ));
+      await pumpEventQueue();
+
+      verify(() => api.ackMessages(['bare-rcpt'])).called(1);
+    });
+
+    test('a sealed envelope nested inside a sealed envelope is dropped and acked',
+        () async {
+      await connectWithKnownDevices();
+      final convoId = seedMlsConvoBf();
+      when(() => api.ackMessages(any())).thenAnswer((_) async => 1);
+      final nested = SealedInner(
+        conversationId: convoId,
+        envelopeType: EnvelopeType.sealed,
+        senderDeviceId: 'peer-dev',
+        ciphertext: utf8.encode('inner'),
+      ).encode();
+
+      ws.push(_envelope(
+        envelopeId: 'nested-1',
+        conversationId: '',
+        senderDeviceId: '',
+        envelopeType: EnvelopeType.sealed,
+        ciphertext: nested,
+      ));
+      await pumpEventQueue();
+
+      verify(() => api.ackMessages(['nested-1'])).called(1);
+    });
+
+    test('a delivery_status smuggled inside a seal is dropped and acked',
+        () async {
+      await connectWithKnownDevices();
+      final convoId = seedMlsConvoBf();
+      when(() => api.ackMessages(any())).thenAnswer((_) async => 1);
+      final smuggled = SealedInner(
+        conversationId: convoId,
+        envelopeType: EnvelopeType.deliveryStatus,
+        senderDeviceId: 'peer-dev',
+        ciphertext: utf8.encode('some-envelope-id'),
+      ).encode();
+
+      ws.push(_envelope(
+        envelopeId: 'smuggled-1',
+        conversationId: '',
+        senderDeviceId: '',
+        envelopeType: EnvelopeType.sealed,
+        ciphertext: smuggled,
+      ));
+      await pumpEventQueue();
+
+      verify(() => api.ackMessages(['smuggled-1'])).called(1);
+    });
+
     test('a sealed envelope we cannot open yields no message', () async {
       await connectWithKnownDevices();
       final convoId = seedMlsConvoBf();
@@ -2344,6 +2655,38 @@ void main() {
       await pumpEventQueue();
 
       verifyNever(() => api.ackMessages(any(that: contains('sealed-bad'))));
+    });
+
+    test('dropping an unopenable sealed envelope asks for group history',
+        () async {
+      await connectWithKnownDevices();
+      notifier.seed(Conversation(
+        id: 'group:dropped',
+        peerUsername: '',
+        peerAccountId: '',
+        peerDeviceId: '',
+        peerIdentityPubKey: const [],
+        messages: const [],
+        unreadCount: 0,
+        kind: ConversationKind.group,
+        cryptoMode: CryptoMode.mls,
+      ));
+      when(() => api.ackMessages(any())).thenAnswer((_) async => 1);
+      crypto.throwOnOpenSealed = true;
+
+      for (var i = 0; i < 5; i++) {
+        ws.push(_envelope(
+          envelopeId: 'sealed-bad',
+          conversationId: '',
+          senderDeviceId: '',
+          envelopeType: EnvelopeType.sealed,
+          ciphertext: const [1, 2, 3],
+        ));
+        await pumpEventQueue();
+      }
+
+      expect(await storage.getString(LostMessageRecovery.storageKey),
+          contains('group:dropped'));
     });
 
     test('failing to open a sealed envelope republishes our sealing key',
@@ -2417,6 +2760,389 @@ void main() {
 
       expect(notifier.byId(convoId)!.messages, isEmpty);
     });
+  });
+
+  group('contact decisions survive deleting the chat', () {
+    final convoId = Conversation.oneToOneId('me-acc', _peerAccountId);
+    var sequence = 0;
+
+    Future<void> fromPeer({
+      String body = 'hi',
+      String type = EnvelopeType.textLegacy,
+    }) async {
+      ws.push(_envelope(
+        envelopeId: 'contact-env-${++sequence}',
+        conversationId: convoId,
+        senderDeviceId: 'peer-dev',
+        envelopeType: type,
+        ciphertext: utf8.encode(body),
+      ));
+      await pumpEventQueue();
+    }
+
+    Future<void> connectWithPeer() async {
+      await sessions.save(session);
+      await notifier.connect();
+      when(() => api.lookupAccountByDevice('peer-dev'))
+          .thenAnswer((_) async => _peerAccount());
+    }
+
+    Future<void> acceptThenDelete() async {
+      await connectWithPeer();
+      await fromPeer();
+      await notifier.acceptMessageRequest(convoId);
+      await notifier.deleteConversation(convoId);
+    }
+
+    test('a new message from an accepted peer is not a request', () async {
+      await acceptThenDelete();
+
+      await fromPeer();
+
+      expect(notifier.byId(convoId)!.pending, isFalse);
+    });
+
+    test('a Welcome from an accepted peer is not a request', () async {
+      await acceptThenDelete();
+      crypto.processWelcomeResult = convoId;
+
+      await fromPeer(type: EnvelopeType.mlsWelcome);
+
+      expect(notifier.byId(convoId)!.pending, isFalse);
+    });
+
+    test('a blocked peer stays blocked', () async {
+      await connectWithPeer();
+      await fromPeer();
+      await notifier.rejectMessageRequest(convoId);
+      await notifier.deleteConversation(convoId);
+
+      await fromPeer();
+
+      expect(notifier.byId(convoId)!.blocked, isTrue);
+    });
+
+    test('a peer whose identity key changed is a request again', () async {
+      await acceptThenDelete();
+      when(() => api.lookupAccountByDevice('peer-dev')).thenAnswer(
+          (_) async => const Account(
+                accountId: _peerAccountId,
+                username: _peerUsername,
+                identityPubKey: [1, 1, 1],
+                x25519PubKey: <int>[1, 2, 3],
+                deviceId: 'peer-dev',
+              ));
+
+      await fromPeer();
+
+      expect(notifier.byId(convoId)!.pending, isTrue);
+    });
+
+    test('a receipt alone does not put the deleted chat back in the list',
+        () async {
+      await acceptThenDelete();
+
+      await fromPeer(
+          body: MessageControl.receipt(ReceiptKind.delivered, const ['x'])
+              .encode());
+
+      expect(notifier.conversationsUnsorted.map((c) => c.id),
+          isNot(contains(convoId)));
+    });
+
+    test('a new message puts the deleted chat back in the list', () async {
+      await acceptThenDelete();
+
+      await fromPeer();
+
+      expect(notifier.conversations.map((c) => c.id), contains(convoId));
+    });
+
+    test('a chat accepted before this run is backfilled', () async {
+      await connectWithPeer();
+      await db.upsertConversation(Conversation(
+        id: convoId,
+        peerUsername: _peerUsername,
+        peerAccountId: _peerAccountId,
+        peerDeviceId: 'peer-dev',
+        peerIdentityPubKey: const [9, 8, 7],
+        messages: const [],
+        unreadCount: 0,
+      ));
+      notifier.dispose();
+      notifier = buildNotifier();
+      await notifier.connect();
+      await notifier.deleteConversation(convoId);
+
+      await fromPeer();
+
+      expect(notifier.byId(convoId)!.pending, isFalse);
+    });
+
+    test('a deleted blocked chat stays in the notification block list',
+        () async {
+      await connectWithPeer();
+      await fromPeer();
+      await notifier.rejectMessageRequest(convoId);
+      await notifier.deleteConversation(convoId);
+      notifier.dispose();
+      notifier = buildNotifier();
+
+      await notifier.connect();
+
+      expect(
+          await storage.getString(ConversationsNotifier.blockedConvosKey),
+          contains(convoId));
+    });
+
+    test('a message sent from our other device clears a pending request',
+        () async {
+      when(() => api.listDevices()).thenAnswer((_) async => [
+            const Device(
+                deviceId: _myDeviceId, accountId: 'me-acc', devicePubKey: []),
+            const Device(
+                deviceId: 'me-dev-2',
+                accountId: 'me-acc',
+                devicePubKey: [],
+                x25519PubKey: [7, 7, 7]),
+          ]);
+      await connectWithPeer();
+      await fromPeer();
+
+      ws.push(_envelope(
+        envelopeId: 'sibling-reply',
+        conversationId: convoId,
+        senderDeviceId: 'me-dev-2',
+        envelopeType: EnvelopeType.textLegacy,
+        ciphertext: utf8.encode('hello back'),
+      ));
+      await pumpEventQueue();
+
+      expect(notifier.byId(convoId)!.pending, isFalse);
+    });
+
+    Future<void> mlsTrafficForUnheldGroup({required bool accepted}) async {
+      await connectWithPeer();
+      await fromPeer();
+      if (accepted) await notifier.acceptMessageRequest(convoId);
+      crypto.currentEpochError = const MlsUnknownGroupException('no group');
+      clearInteractions(api);
+
+      await fromPeer(type: EnvelopeType.mlsApplication);
+    }
+
+    test('a blocked chat triggers no group rebuild', () async {
+      await connectWithPeer();
+      await fromPeer();
+      await notifier.acceptMessageRequest(convoId);
+      await notifier.setBlocked(convoId, true);
+      crypto.currentEpochError = const MlsUnknownGroupException('no group');
+      clearInteractions(api);
+
+      await fromPeer(type: EnvelopeType.mlsApplication);
+
+      verifyNever(() => api.lookupKeyPackage(any()));
+    });
+
+    test('an unaccepted request triggers no group rebuild', () async {
+      await mlsTrafficForUnheldGroup(accepted: false);
+
+      verifyNever(() => api.lookupKeyPackage(any()));
+    });
+    group('a deleted message that arrives again', () {
+      String withId(String cid, String text) =>
+          '${ClientMsgIdHeader(cid).encodePrefix()}$text';
+
+      Future<void> acceptedChatWithOneMessage() async {
+        await connectWithPeer();
+        await fromPeer(body: withId('cid-old', 'old secret'));
+        await notifier.acceptMessageRequest(convoId);
+        await pumpReceiptWindow();
+      }
+
+      Future<void> resendOld() => fromPeer(body: withId('cid-old', 'old secret'));
+
+      Iterable<String> texts() =>
+          notifier.byId(convoId)?.messages.map((m) => m.body) ?? const [];
+
+      Future<void> deleteThenResend() async {
+        await acceptedChatWithOneMessage();
+        await notifier.deleteConversation(convoId);
+        await resendOld();
+      }
+
+      test('is not stored after the chat was deleted', () async {
+        await deleteThenResend();
+
+        expect(await db.loadMessages(convoId, limit: 50), isEmpty);
+      });
+
+      test('does not put the chat back in the list', () async {
+        await deleteThenResend();
+
+        expect(notifier.conversationsUnsorted, isEmpty);
+      });
+
+      test('is not counted unread', () async {
+        await deleteThenResend();
+
+        expect(notifier.byId(convoId)!.unreadCount, 0);
+      });
+
+      test('is acked', () async {
+        await deleteThenResend();
+        await pumpReceiptWindow();
+
+        verify(() => api.ackMessages(['contact-env-$sequence'])).called(1);
+      });
+
+      test('is still confirmed to the sender', () async {
+        await acceptedChatWithOneMessage();
+        await notifier.deleteConversation(convoId);
+        clearInteractions(api);
+
+        await resendOld();
+        await pumpReceiptWindow();
+
+        final sent = verify(() => api.submitMessage(captureAny()))
+            .captured
+            .cast<SubmitMessagePayload>()
+            .map((p) => utf8.decode(p.ciphertext, allowMalformed: true));
+        expect(sent.where((b) => b.contains('cid-old')), isNotEmpty);
+      });
+
+      test('does not stop a new message from arriving', () async {
+        await deleteThenResend();
+
+        await fromPeer(body: withId('cid-new', 'news'));
+
+        expect(texts(), ['news']);
+      });
+
+      test('is dropped after another run of the app', () async {
+        await acceptedChatWithOneMessage();
+        await notifier.deleteConversation(convoId);
+        notifier.dispose();
+        notifier = buildNotifier();
+        await notifier.connect();
+
+        await resendOld();
+
+        expect(texts(), isEmpty);
+      });
+
+      test('is dropped when it was older than the loaded page', () async {
+        await acceptedChatWithOneMessage();
+        final loaded = notifier.byId(convoId)!;
+        await db.upsertMessages(convoId, [
+          for (var i = 0; i < 80; i++)
+            ChatMessage(
+              envelopeId: 'later-$i',
+              conversationId: convoId,
+              senderDeviceId: 'peer-dev',
+              body: 'later $i',
+              serverTs: loaded.messages.last.serverTs
+                  .add(Duration(seconds: i + 1)),
+              mine: false,
+            ),
+        ]);
+        notifier.dispose();
+        notifier = buildNotifier();
+        await notifier.connect();
+        await notifier.deleteConversation(convoId);
+
+        await resendOld();
+
+        expect(texts(), isEmpty);
+      });
+
+      test('is dropped after a sibling device deleted the chat', () async {
+        when(() => api.listDevices()).thenAnswer((_) async => [
+              const Device(
+                  deviceId: _myDeviceId, accountId: 'me-acc', devicePubKey: []),
+              const Device(
+                  deviceId: 'me-dev-2',
+                  accountId: 'me-acc',
+                  devicePubKey: [],
+                  x25519PubKey: [7, 7, 7]),
+            ]);
+        await acceptedChatWithOneMessage();
+        ws.push(_envelope(
+          envelopeId: 'sibling-delete',
+          conversationId: convoId,
+          senderDeviceId: 'me-dev-2',
+          envelopeType: EnvelopeType.textLegacy,
+          ciphertext: utf8
+              .encode(const MessageControl.conversationDeleted().encode()),
+        ));
+        await pumpEventQueue();
+
+        await resendOld();
+
+        expect(texts(), isEmpty);
+      });
+
+      test('is dropped after the history was cleared', () async {
+        await acceptedChatWithOneMessage();
+        await notifier.clearMessages(convoId);
+
+        await resendOld();
+
+        expect(texts(), isEmpty);
+      });
+
+      test('is dropped after it was deleted for me', () async {
+        await acceptedChatWithOneMessage();
+        await notifier.deleteMessageLocal(
+            convoId, notifier.byId(convoId)!.messages.single);
+
+        await resendOld();
+
+        expect(texts(), isEmpty);
+      });
+
+      test('is not restored by a sibling history replay', () async {
+        when(() => api.listDevices()).thenAnswer((_) async => [
+              const Device(
+                  deviceId: _myDeviceId, accountId: 'me-acc', devicePubKey: []),
+              const Device(
+                  deviceId: 'me-dev-2',
+                  accountId: 'me-acc',
+                  devicePubKey: [],
+                  x25519PubKey: [7, 7, 7]),
+            ]);
+        await acceptedChatWithOneMessage();
+        await notifier.clearMessages(convoId);
+        final replay = HistoryBackfill(
+          conversationId: convoId,
+          seq: 1,
+          total: 1,
+          messages: const [
+            BackfillMessage(
+              envelopeId: 'siblings-copy',
+              serverTsMs: 1700000000000,
+              senderDeviceId: 'peer-dev',
+              mine: false,
+              kind: MessageKind.text,
+              body: 'old secret',
+              clientMsgId: 'cid-old',
+            ),
+          ],
+        ).encode();
+
+        ws.push(_envelope(
+          envelopeId: 'replay-carrier',
+          conversationId: convoId,
+          senderDeviceId: 'me-dev-2',
+          envelopeType: EnvelopeType.textLegacy,
+          ciphertext: utf8.encode(replay),
+        ));
+        await pumpEventQueue();
+
+        expect(texts(), isEmpty);
+      });
+    });
+
   });
 
   group('message requests', () {
@@ -2595,6 +3321,43 @@ void main() {
       await pumpEventQueue();
 
       expect(notifier.byId(convoId)!.pending, isTrue);
+    });
+
+    group('a 1:1 Welcome from our own device the device list does not know yet',
+        () {
+      late String convoId;
+
+      setUp(() async {
+        // Live 2026-11-07: a web device was pulled into a phone's 1:1 before its
+        // own-device list had loaded; the server lookup of the sender returned
+        // OUR account and the chat showed up as a request from ourselves.
+        await sessions.save(session);
+        when(() => api.listDevices()).thenAnswer((_) async => const [
+              Device(deviceId: _myDeviceId, accountId: 'me-acc', devicePubKey: []),
+            ]);
+        when(() => api.lookupAccountByDevice('me-dev-2')).thenAnswer((_) async =>
+            _peerAccount(accountId: 'me-acc', username: 'me'));
+        when(() => api.lookupAccountById(_peerAccountId))
+            .thenAnswer((_) async => _peerAccount());
+        await notifier.connect();
+        convoId = Conversation.oneToOneId('me-acc', _peerAccountId);
+
+        ws.push(_envelope(
+          conversationId: convoId,
+          senderDeviceId: 'me-dev-2',
+          envelopeType: EnvelopeType.mlsWelcome,
+          ciphertext: const [1, 2, 3],
+        ));
+        await pumpEventQueue();
+      });
+
+      test('names the other account as the peer, not us', () {
+        expect(notifier.byId(convoId)!.peerAccountId, _peerAccountId);
+      });
+
+      test('is not a message request', () {
+        expect(notifier.byId(convoId)!.pending, isFalse);
+      });
     });
 
     test('acceptMessageRequest flips pending and persists', () async {
@@ -3371,6 +4134,114 @@ void main() {
       expect(notifyCount, lessThan(k),
           reason: 'the catchup drain must coalesce per-message rebuilds into '
               'a single settle-time notification');
+    });
+  });
+
+  group('delivered receipts', () {
+    late List<SubmitMessagePayload> submitted;
+
+    Future<String> establishConvo() async {
+      await sessions.save(session);
+      await notifier.connect();
+      when(() => api.lookupAccount(_peerUsername))
+          .thenAnswer((_) async => _peerAccount());
+      return notifier.startConversation(
+        myDeviceId: _myDeviceId,
+        username: _peerUsername,
+      );
+    }
+
+    void recordSubmits() {
+      submitted = [];
+      when(() => api.submitMessage(any())).thenAnswer((inv) async {
+        submitted.add(inv.positionalArguments.first as SubmitMessagePayload);
+        return SubmitMessageResult(
+            envelopeId: 'srv-env', serverTs: DateTime.utc(2026));
+      });
+    }
+
+    List<MessageControl> deliveredReceipts() => [
+          for (final p in submitted)
+            ?MessageControl.tryDecode(
+                utf8.decode(p.ciphertext, allowMalformed: true)),
+        ]
+            .where((c) => c.isReceipt && c.receiptKind == ReceiptKind.delivered)
+            .toList();
+
+    /// The catchup hands back [ids] once, then nothing.
+    void backlogOnce(String convoId, List<String> ids) {
+      var served = false;
+      when(() => api.catchupMessages(
+          since: any(named: 'since'),
+          limit: any(named: 'limit'))).thenAnswer((_) async {
+        if (served) return <Envelope>[];
+        served = true;
+        return [
+          for (var i = 0; i < ids.length; i++)
+            _envelope(
+              envelopeId: ids[i],
+              conversationId: convoId,
+              senderDeviceId: 'peer-dev',
+              envelopeType: EnvelopeType.textLegacy,
+              ciphertext: [104, 105, 48 + i],
+              serverTs: DateTime.utc(2026, 5, 7, 12, 0, i),
+            ),
+        ];
+      });
+    }
+
+    test('a catchup drain sends ONE delivered receipt per conversation',
+        () async {
+      final convoId = await establishConvo();
+      recordSubmits();
+      backlogOnce(convoId, ['bk-0', 'bk-1', 'bk-2']);
+
+      supervisor.emitReconnected();
+      await pumpEventQueue();
+
+      expect(deliveredReceipts(), hasLength(1));
+    });
+
+    test("the drain's receipt names every message it took", () async {
+      final convoId = await establishConvo();
+      recordSubmits();
+      backlogOnce(convoId, ['bk-0', 'bk-1', 'bk-2']);
+
+      supervisor.emitReconnected();
+      await pumpEventQueue();
+
+      expect(deliveredReceipts().single.receiptIds,
+          containsAll(['bk-0', 'bk-1', 'bk-2']));
+    });
+
+    test('a reconnect does not re-confirm a message whose receipt went out',
+        () async {
+      final convoId = await establishConvo();
+      recordSubmits();
+      backlogOnce(convoId, ['bk-0']);
+      supervisor.emitReconnected();
+      await pumpEventQueue();
+      recordSubmits();
+
+      supervisor.emitReconnected();
+      await pumpEventQueue();
+
+      expect(deliveredReceipts(), isEmpty);
+    });
+
+    test('a receipt that failed is re-confirmed on the next reconnect',
+        () async {
+      final convoId = await establishConvo();
+      when(() => api.submitMessage(any())).thenThrow(Exception('offline'));
+      backlogOnce(convoId, ['bk-0']);
+      supervisor.emitReconnected();
+      await pumpEventQueue();
+      recordSubmits();
+
+      supervisor.emitReconnected();
+      await pumpReceiptWindow();
+
+      expect(deliveredReceipts().expand((c) => c.receiptIds), contains('bk-0'));
     });
   });
 
@@ -4598,7 +5469,9 @@ void main() {
       // ...the stale skip cache was cleared, and the flag is down.
       expect(crypto.clearedConversations, contains(convoId));
       expect(convo.needsReestablishment, isFalse);
-      verify(() => api.ackMessages(['env-after-wipe'])).called(1);
+      await pumpAckWindow();
+      verify(() => api.ackMessages(any(that: contains('env-after-wipe'))))
+          .called(1);
 
       // Recovery is recv-only: the SEND chain is preserved (key untouched,
       // counter never reset below the seeded 7 — delivery receipts may advance
@@ -4705,6 +5578,7 @@ void main() {
 
       // The referenced message is gone and the control itself left no bubble.
       expect(notifier.byId(convoId)!.messages, isEmpty);
+      await pumpAckWindow();
       verify(() => api.ackMessages(['env-2'])).called(1);
     });
 
@@ -4870,6 +5744,19 @@ void main() {
         'to delivered — and a forged one is ignored', () async {
       // The peer's account identity key — what they sign the receipt with and
       // what the conversation stores to verify it.
+      Envelope sealedReceipt(String id, String convoId, List<int> receipt) =>
+          _envelope(
+            envelopeId: id,
+            conversationId: '',
+            senderDeviceId: '',
+            envelopeType: EnvelopeType.sealed,
+            ciphertext: SealedInner(
+              conversationId: convoId,
+              envelopeType: EnvelopeType.deliveredReceipt,
+              senderDeviceId: '',
+              ciphertext: receipt,
+            ).encode(),
+          );
       final signerKp = await Ed25519().newKeyPair();
       final signerPub = (await signerKp.extractPublicKey()).bytes;
       await sessions.save(session);
@@ -4900,11 +5787,10 @@ void main() {
       final forgedSig = await Ed25519().sign(
           DeliveredReceipt.signingBytes(convoId, eid),
           keyPair: imposterKp);
-      ws.push(_envelope(
-        envelopeId: 'rcpt-forged',
-        conversationId: convoId,
-        envelopeType: EnvelopeType.deliveredReceipt,
-        ciphertext: DeliveredReceipt(
+      ws.push(sealedReceipt(
+        'rcpt-forged',
+        convoId,
+        DeliveredReceipt(
                 deliveredEnvelopeId: eid,
                 conversationId: convoId,
                 signature: forgedSig.bytes)
@@ -4917,11 +5803,10 @@ void main() {
       // The genuine receipt, signed by the conversation peer, advances it.
       final sig = await Ed25519()
           .sign(DeliveredReceipt.signingBytes(convoId, eid), keyPair: signerKp);
-      ws.push(_envelope(
-        envelopeId: 'rcpt-sealed',
-        conversationId: convoId,
-        envelopeType: EnvelopeType.deliveredReceipt,
-        ciphertext: DeliveredReceipt(
+      ws.push(sealedReceipt(
+        'rcpt-sealed',
+        convoId,
+        DeliveredReceipt(
                 deliveredEnvelopeId: eid,
                 conversationId: convoId,
                 signature: sig.bytes)
@@ -4954,7 +5839,36 @@ void main() {
       expect(f['is_typing'], true);
     });
 
-    test('inbound typing signal flips isPeerTyping; the stop signal clears it',
+    test('sendTyping reaches every device of the peer', () async {
+    await sessions.save(session);
+    await notifier.connect();
+    when(() => api.lookupAccount(_peerUsername)).thenAnswer((_) async =>
+        const Account(
+          accountId: _peerAccountId,
+          username: _peerUsername,
+          identityPubKey: [9, 8, 7],
+          x25519PubKey: [1, 2, 3],
+          deviceId: 'peer-dev',
+          devices: [
+            AccountDevice(deviceId: 'peer-dev'),
+            AccountDevice(deviceId: 'peer-web'),
+          ],
+        ));
+    final convoId = await notifier.startConversation(
+      myDeviceId: _myDeviceId,
+      username: _peerUsername,
+    );
+    ws.ephemeralFrames.clear();
+
+    notifier.sendTyping(convoId, true);
+
+    expect(
+      ws.ephemeralFrames.map((f) => f['recipient_device_id']).toSet(),
+      {'peer-dev', 'peer-web'},
+    );
+  });
+
+  test('inbound typing signal flips isPeerTyping; the stop signal clears it',
         () async {
       await sessions.save(session);
       await notifier.connect();
@@ -7850,7 +8764,7 @@ void main() {
           envelopeType: EnvelopeType.mlsApplication,
           ciphertext: wire,
         ));
-        await pumpEventQueue();
+        await pumpReceiptWindow();
 
         expect(
             submittedBodies().where(
@@ -7862,6 +8776,9 @@ void main() {
           () async {
         // Each drain used to count it twice, destroying it on the third.
         await seedMlsChat();
+        // Let the connect's own catch-up finish, or the first reconnect
+        // queues a second run behind it.
+        await pumpEventQueue();
         crypto.decryptAndInspectError = const MlsArgumentException('bad epoch');
         when(() => api.catchupMessages(
             since: any(named: 'since'),
@@ -8633,6 +9550,25 @@ void main() {
   });
 
   group('catchup on Reconnected event', () {
+    test('connect starts the socket while the local database is still opening',
+        () async {
+      await sessions.save(session);
+      when(() => api.catchupMessages(
+          since: any(named: 'since'),
+          limit: any(named: 'limit'))).thenAnswer((_) async => <Envelope>[]);
+      final gated = _GatedOpenDatabase();
+      final slowNotifier = buildNotifier(database: gated);
+      addTearDown(slowNotifier.dispose);
+
+      final connecting = slowNotifier.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final startedWhileOpening = supervisor.startCalls;
+      gated.release();
+      await connecting;
+
+      expect(startedWhileOpening, 1);
+    });
+
     test('Reconnected event triggers catchupMessages', () async {
       await sessions.save(session);
       when(() => api.catchupMessages(since: any(named: 'since'), limit: any(named: 'limit')))
@@ -9026,7 +9962,7 @@ void main() {
     });
 
     test(
-        'inbound from a blocked contact is kept but silent: no unread bump, no receipt',
+        'inbound from a blocked contact is dropped: nothing shown, no receipt',
         () async {
       final convoId = await blockedConvo();
       when(() => api.ackMessages(any())).thenAnswer((_) async => 1);
@@ -9040,10 +9976,9 @@ void main() {
       await pumpEventQueue();
 
       final convo = notifier.byId(convoId)!;
-      // Message is decrypted + kept (crypto continuity / available on unblock)…
-      expect(convo.messages.length, equals(1));
-      expect(convo.messages.single.body, equals('hi'));
-      // …but stays silent: no unread bump and no delivered receipt emitted.
+      // Decrypted (crypto continuity for an unblock) but not kept…
+      expect(convo.messages, isEmpty);
+      // …and silent: no unread bump and no delivered receipt emitted.
       expect(convo.unreadCount, equals(0));
       verifyNever(() => api.submitMessage(any()));
     });
@@ -9554,12 +10489,13 @@ void main() {
 
       // Self-leave removes the conversation locally…
       expect(notifier.byId('group:invited'), isNull);
-      // …and fanned a removal Commit (mls_handshake) to the group.
-      final commits = verify(() => api.submitMessage(captureAny()))
+      // …and told the group, which removes our leaf for us.
+      await pumpEventQueue();
+      final notices = verify(() => api.submitMessage(captureAny()))
           .captured
           .cast<SubmitMessagePayload>()
-          .where((p) => p.envelopeType == EnvelopeType.mlsHandshake);
-      expect(commits, isNotEmpty);
+          .where((p) => p.envelopeType == EnvelopeType.mlsApplication);
+      expect(notices.map((p) => p.recipientDeviceId), ['dev-a']);
     });
   });
 

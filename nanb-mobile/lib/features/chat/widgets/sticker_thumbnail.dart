@@ -1,16 +1,26 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../models/sticker.dart';
+import '../models/sticker_clip.dart';
+import '../services/sticker_clip_codec.dart';
+import '../services/user_sticker_store.dart';
 
-/// Renders a [Sticker] (bundled asset or user file) at picker size. The decode
+/// Renders a [Sticker] (bundled asset or user-made) at picker size. The decode
 /// is capped near the on-screen pixel size so a grid of dozens stays cheap.
 class StickerThumbnail extends StatelessWidget {
-  const StickerThumbnail({super.key, required this.sticker, this.size});
+  const StickerThumbnail({
+    super.key,
+    required this.sticker,
+    this.store,
+    this.size,
+  });
 
   final Sticker sticker;
+
+  /// Where a user-made sticker's bytes come from. Not needed for bundled ones.
+  final UserStickerStore? store;
 
   /// Fixed edge length, or null to fill the available space.
   final double? size;
@@ -30,34 +40,37 @@ class StickerThumbnail extends StatelessWidget {
         gaplessPlayback: true,
       );
     }
-    return _FileSticker(
-      path: sticker.filePath!,
+    return _UserSticker(
+      sticker: sticker,
+      store: store!,
       size: size,
       decodeWidth: decodeWidth,
     );
   }
 }
 
-/// A user-made sticker. Its bytes are read into memory once and shown with
-/// `Image.memory` rather than `Image.file`: that leaves no open file handle on
-/// the sticker, so removing it from disk never races the image decoder.
-class _FileSticker extends StatefulWidget {
-  const _FileSticker({
-    required this.path,
+/// A user-made sticker: its bytes are read once and shown from memory, so no
+/// file handle stays open on it and removing it never races the image decoder.
+class _UserSticker extends StatefulWidget {
+  const _UserSticker({
+    required this.sticker,
+    required this.store,
     required this.size,
     required this.decodeWidth,
   });
 
-  final String path;
+  final Sticker sticker;
+  final UserStickerStore store;
   final double? size;
   final int decodeWidth;
 
   @override
-  State<_FileSticker> createState() => _FileStickerState();
+  State<_UserSticker> createState() => _UserStickerState();
 }
 
-class _FileStickerState extends State<_FileSticker> {
+class _UserStickerState extends State<_UserSticker> {
   Uint8List? _bytes;
+  StickerClip? _clip;
   bool _failed = false;
 
   @override
@@ -68,8 +81,18 @@ class _FileStickerState extends State<_FileSticker> {
 
   Future<void> _read() async {
     try {
-      final bytes = await File(widget.path).readAsBytes();
-      if (mounted) setState(() => _bytes = bytes);
+      final bytes = await widget.store.read(widget.sticker);
+      if (!mounted) return;
+      setState(() {
+        if (bytes == null) {
+          _failed = true;
+        } else {
+          // Draw the image alone; the clip, if any, is shown as a badge.
+          final parts = StickerClipCodec.unpack(bytes);
+          _bytes = Uint8List.fromList(parts.image);
+          _clip = parts.clip;
+        }
+      });
     } catch (_) {
       if (mounted) setState(() => _failed = true);
     }
@@ -80,13 +103,33 @@ class _FileStickerState extends State<_FileSticker> {
     if (_failed) return const Icon(Icons.broken_image_outlined);
     final bytes = _bytes;
     if (bytes == null) return SizedBox(width: widget.size, height: widget.size);
-    return Image.memory(
+    final image = Image.memory(
       bytes,
       width: widget.size,
       height: widget.size,
       cacheWidth: widget.decodeWidth,
       fit: BoxFit.contain,
       gaplessPlayback: true,
+    );
+    if (_clip == null) return image;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        image,
+        const Positioned(
+          right: 0,
+          bottom: 0,
+          child: DecoratedBox(
+            key: ValueKey('sticker-clip-badge'),
+            decoration:
+                BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+            child: Padding(
+              padding: EdgeInsets.all(3),
+              child: Icon(Icons.mic, size: 12, color: Colors.white),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

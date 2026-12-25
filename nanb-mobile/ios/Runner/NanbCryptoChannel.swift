@@ -351,7 +351,8 @@ final class NanbCryptoChannel {
     return bundle
   }
 
-  /// decryptMessage + surface {plaintext, selfRemoved, newEpoch, senderClientId}.
+  /// decryptMessage + surface {plaintext, selfRemoved, newEpoch, senderClientId,
+  /// buffered}.
   private func decryptAndInspect(groupId: String, ciphertext: Data) async throws -> [String: Any] {
     let cc = try await MlsClientHolder.shared.clientOrThrow()
     let decrypted = try await cc.transaction { ctx in
@@ -379,11 +380,18 @@ final class NanbCryptoChannel {
       }
       newEpoch = epoch.map { Int($0) }
     }
+    // Application messages that arrived BEFORE this Commit created their
+    // epoch: CoreCrypto answered each of those envelopes with
+    // MlsError.BufferedFutureMessage (-> mls_buffered_future), stored them, and
+    // hands their plaintext back HERE once the Commit is processed. Dropping
+    // this list loses those messages. Mirror of Android's "buffered" key.
+    let buffered: [[String: Any]] = Self.bufferedMessageMaps(decrypted)
     return [
       "plaintext": plaintext.map { FlutterStandardTypedData(bytes: $0) } ?? NSNull(),
       "selfRemoved": selfRemoved,
       "newEpoch": newEpoch.map { NSNumber(value: $0) } ?? NSNull(),
       "senderClientId": senderClientId ?? NSNull(),
+      "buffered": buffered,
     ]
   }
 
@@ -468,6 +476,27 @@ final class NanbCryptoChannel {
   static func senderClientIdString(_ decrypted: DecryptedMessage) -> String? {
     guard let cid = decrypted.senderClientId else { return nil }
     return String(decoding: cid.copyBytes(), as: UTF8.self)
+  }
+
+  /// `DecryptedMessage.bufferedMessages` as channel maps
+  /// `{plaintext: bytes|null, senderClientId: String|null}`.
+  /// From v9.3.4 crypto-ffi (`buffered_messages: Option<Vec<BufferedDecryptedMessage>>`,
+  /// each with `message: Option<Vec<u8>>` + `sender_client_id: Option<ClientId>`)
+  /// and the Kotlin binding (`getBufferedMessages`, `getMessage`,
+  /// `getSenderClientId`). UNVERIFIED against the generated Swift (no Xcode on
+  /// Windows) - the explicit optional bindings below compile whether or not the
+  /// generator made these fields optional (at worst a warning).
+  static func bufferedMessageMaps(_ decrypted: DecryptedMessage) -> [[String: Any]] {
+    let list = decrypted.bufferedMessages ?? []
+    return list.map { b -> [String: Any] in
+      let message: Data? = b.message
+      let cid: ClientId? = b.senderClientId
+      let sender: String? = cid.map { String(decoding: $0.copyBytes(), as: UTF8.self) }
+      return [
+        "plaintext": message.map { FlutterStandardTypedData(bytes: $0) } ?? NSNull(),
+        "senderClientId": sender ?? NSNull(),
+      ]
+    }
   }
 
   /// CONVERSATION_CONFIGURATION_DEFAULT equivalent. NOT UniFFI-generated — it's a

@@ -7,13 +7,24 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../app/design_tokens.dart';
 import '../../../app/providers.dart';
+import '../models/my_sticker_action.dart';
+import '../models/sticker_clip_exception.dart';
+import '../models/sticker_image.dart';
+import '../models/sticker_too_large_exception.dart';
 import '../models/sticker.dart';
 import '../models/sticker_import_file.dart';
 import '../models/sticker_pack.dart';
+import '../services/clip_player.dart';
+import '../services/clip_player_factory.dart';
+import '../services/clip_recorder.dart';
+import '../services/sticker_bytes_loader.dart';
 import '../services/sticker_catalog.dart';
+import '../services/sticker_clip_editor.dart';
 import '../services/sticker_collector.dart';
 import '../services/user_sticker_store.dart';
 import '../sticker_providers.dart';
+import 'my_sticker_actions_sheet.dart';
+import 'sticker_clip_recorder_sheet.dart';
 import 'sticker_editor_screen.dart';
 import 'sticker_thumbnail.dart';
 
@@ -23,8 +34,9 @@ import 'sticker_thumbnail.dart';
 /// routes them through the encrypted media pipeline, like the GIF tab.
 ///
 /// "My stickers" starts with a "+" tile that adds an image from the gallery, and
-/// long-pressing one of your stickers offers to remove it. Stickers are also
-/// added from a chat via the message long-press "Add to stickers" action.
+/// long-pressing one of your stickers opens a menu: add, replace, play or
+/// remove its voice clip, or remove the sticker. Stickers are also added from a
+/// chat via the message long-press "Add to stickers" action.
 class StickerBrowser extends ConsumerStatefulWidget {
   const StickerBrowser({
     super.key,
@@ -32,6 +44,9 @@ class StickerBrowser extends ConsumerStatefulWidget {
     this.catalog,
     this.store,
     this.collector,
+    this.clipEditor,
+    this.createRecorder,
+    this.createPlayer = createClipPlayer,
   });
 
   final ValueChanged<Sticker> onSelected;
@@ -40,6 +55,12 @@ class StickerBrowser extends ConsumerStatefulWidget {
   final StickerCatalog? catalog;
   final UserStickerStore? store;
   final StickerCollector? collector;
+  final StickerClipEditor? clipEditor;
+
+  /// Builds the microphone recorder (the device's own when null) and the clip
+  /// player. Injectable for tests.
+  final ClipRecorder Function()? createRecorder;
+  final ClipPlayer Function() createPlayer;
 
   @override
   ConsumerState<StickerBrowser> createState() => _StickerBrowserState();
@@ -60,15 +81,35 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
   StickerCollector get _collector =>
       widget.collector ?? ref.read(stickerCollectorProvider);
 
+  /// Works on the same store the grid shows.
+  late final StickerClipEditor _clipEditor =
+      widget.clipEditor ?? StickerClipEditor(_store);
+
+  ClipPlayer? _player;
+
+  /// Held from [initState] so the listener can be removed in [dispose].
+  late final UserStickerStore _watched;
+
   @override
   void initState() {
     super.initState();
+    // Stickers move to the front when sent, and arrive or leave when another
+    // device syncs, while this panel is open.
+    _watched = _store;
+    _watched.changes.addListener(_reloadMine);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _watched.changes.removeListener(_reloadMine);
+    _player?.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
     final packs = await _catalog.bundledPacks();
-    final mine = await _store.list();
+    final mine = await _listMine();
     if (!mounted) return;
     setState(() {
       _packs = packs;
@@ -80,8 +121,19 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
     });
   }
 
+  /// The user's own stickers, or none if the store is unavailable — that must
+  /// never leave the panel stuck on its spinner with the bundled packs
+  /// unreachable.
+  Future<List<Sticker>> _listMine() async {
+    try {
+      return await _store.list();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<void> _reloadMine() async {
-    final mine = await _store.list();
+    final mine = await _listMine();
     if (mounted) setState(() => _mine = mine);
   }
 
@@ -135,10 +187,11 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
           StickerImportFile(name: f.name, bytes: Uint8List.fromList(f.bytes!)),
     ];
     final result = await importer.import(files);
-    await _reloadMine();
     messenger.showSnackBar(SnackBar(
       content: Text(result.added == 0
-          ? "Couldn't find any stickers in that selection."
+          ? (result.tooLarge > 0
+              ? StickerTooLargeException.message
+              : "Couldn't find any stickers in that selection.")
           : 'Imported ${result.added} sticker${result.added == 1 ? '' : 's'}'
               '${result.skipped > 0 ? ' (${result.skipped} skipped)' : ''}.'),
     ));
@@ -151,19 +204,91 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (picked == null) return;
     final bytes = await picked.readAsBytes();
-    final mime = picked.mimeType ?? Sticker.file(picked.path).mimeType;
+    final mime = picked.mimeType ?? Sticker.mimeTypeFor(picked.name);
     if (!mounted) return;
     // Crop / rotate first; backing out of the editor adds nothing.
     final edited = await editSticker(context, bytes, mime);
     if (edited == null) return;
-    final saved = await _collector.addFromBytes(edited.bytes, edited.mimeType);
-    if (saved == null) {
+    try {
+      final saved =
+          await _collector.addFromBytes(edited.bytes, edited.mimeType);
+      if (saved == null) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text("Couldn't read that image.")),
+        );
+      }
+    } on StickerTooLargeException {
       messenger.showSnackBar(
-        const SnackBar(content: Text("Couldn't read that image.")),
+        const SnackBar(content: Text(StickerTooLargeException.message)),
       );
-      return;
     }
-    await _reloadMine();
+  }
+
+  /// Long-press menu for one of the user's stickers.
+  Future<void> _showActions(Sticker sticker) async {
+    final clip = await _clipEditor.clipOf(sticker);
+    if (!mounted) return;
+    final action = await MyStickerActionsSheet.show(
+      context,
+      hasClip: clip != null,
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case MyStickerAction.playClip:
+        if (clip == null) return;
+        final player = _player ??= widget.createPlayer();
+        try {
+          await player.play(clip);
+        } catch (_) {
+          // Nothing to tell the user: the sticker is unaffected.
+        }
+      case MyStickerAction.recordClip:
+        await _recordClip(sticker);
+      case MyStickerAction.removeClip:
+        await _clipEditor.detach(sticker);
+      case MyStickerAction.remove:
+        await _confirmRemove(sticker);
+    }
+  }
+
+  /// Long-press on a bundled sticker: record a clip and keep a copy of the
+  /// sticker, with that clip, in My stickers.
+  Future<void> _addBundledWithClip(Sticker sticker) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final clip = await StickerClipRecorderSheet.show(
+      context,
+      createRecorder: widget.createRecorder,
+    );
+    if (clip == null) return;
+    try {
+      final bytes = await loadStickerBytes(sticker, _store);
+      await _clipEditor.saveCopyWithClip(
+        StickerImage(bytes: bytes, mimeType: sticker.mimeType),
+        clip,
+      );
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Saved to My stickers with your voice clip'),
+      ));
+    } on StickerClipException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _recordClip(Sticker sticker) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final clip = await StickerClipRecorderSheet.show(
+      context,
+      createRecorder: widget.createRecorder,
+    );
+    if (clip == null) return;
+    try {
+      await _clipEditor.attach(sticker, clip);
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Voice clip added to the sticker')),
+      );
+    } on StickerClipException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
   }
 
   Future<void> _confirmRemove(Sticker sticker) async {
@@ -186,7 +311,6 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
     );
     if (remove != true) return;
     await _store.remove(sticker);
-    await _reloadMine();
   }
 
   @override
@@ -205,6 +329,14 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
       children: [
         _packStrip(t),
         Expanded(child: _selected == 0 ? _mineGrid(t) : _packGrid(t)),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            'Long-press a sticker to add a voice clip',
+            key: const ValueKey('sticker-clip-hint'),
+            style: TextStyle(color: t.textFaint, fontSize: 11),
+          ),
+        ),
       ],
     );
   }
@@ -254,11 +386,18 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
 
   /// Lazy grid: a long "My stickers" list only builds (and reads from disk) the
   /// cells that are actually on screen.
-  Widget _grid(int count, IndexedWidgetBuilder cell) {
+  Widget _grid(
+    int count,
+    IndexedWidgetBuilder cell, {
+    ChildIndexGetter? indexOfKey,
+  }) {
     return GridView.builder(
+      findChildIndexCallback: indexOfKey,
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 4,
+      // Capped cell size: 4 columns on a phone (344 / 96), but a wide browser
+      // window gets more columns instead of a few enormous stickers.
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 96,
         mainAxisSpacing: 6,
         crossAxisSpacing: 6,
       ),
@@ -271,8 +410,20 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
     final stickers = _packs[_selected - 1].stickers;
     return _grid(stickers.length, (context, i) {
       final s = stickers[i];
-      return _cell(s, onTap: () => widget.onSelected(s));
+      return _cell(
+        s,
+        onTap: () => widget.onSelected(s),
+        onLongPress: () => _addBundledWithClip(s),
+      );
     });
+  }
+
+  /// Where a sticker's cell is now, so reordering moves it instead of
+  /// rebuilding (and re-reading) every cell after it.
+  int? _mineIndexOf(Key key) {
+    if (key is! ValueKey<String>) return null;
+    final at = _mine.indexWhere((s) => s.id == key.value);
+    return at < 0 ? null : at + 1;
   }
 
   Widget _mineGrid(DesignTokens t) {
@@ -280,7 +431,8 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
       children: [
         Expanded(
           // Cell 0 is the "+" tile; the user's stickers follow.
-          child: _grid(_mine.length + 1, (context, i) {
+          child: _grid(_mine.length + 1, indexOfKey: _mineIndexOf,
+              (context, i) {
             if (i == 0) {
               return InkWell(
                 key: const ValueKey('add-sticker'),
@@ -299,7 +451,7 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
             return _cell(
               s,
               onTap: () => widget.onSelected(s),
-              onLongPress: () => _confirmRemove(s),
+              onLongPress: () => _showActions(s),
             );
           }),
         ),
@@ -329,7 +481,7 @@ class _StickerBrowserState extends ConsumerState<StickerBrowser> {
       onLongPress: onLongPress,
       child: Padding(
         padding: const EdgeInsets.all(4),
-        child: StickerThumbnail(sticker: sticker),
+        child: StickerThumbnail(sticker: sticker, store: _watched),
       ),
     );
   }

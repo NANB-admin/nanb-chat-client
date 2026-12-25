@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
@@ -129,7 +130,7 @@ class _LinkNewDeviceScreenState extends ConsumerState<LinkNewDeviceScreen> {
                 const SizedBox(width: 6),
                 Text(
                   _status,
-                  style: monoStyle(
+                  style: interStyle(
                     fontSize: 10.5,
                     color: t.textMuted,
                     letterSpacing: 0.3,
@@ -195,7 +196,7 @@ class _QrCard extends StatelessWidget {
           const SizedBox(height: 14),
           Text(
             'DEVICE PUBKEY',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 10,
               color: t.textFaint,
               letterSpacing: 0.4,

@@ -12,9 +12,14 @@ import '../../features/chat/models/conversation_kind.dart';
 import '../../features/chat/models/crypto_mode.dart';
 import '../../features/chat/models/group_member.dart';
 import '../../features/chat/models/message_kind.dart';
+import '../../features/chat/models/pending_placement.dart';
+import '../../features/chat/models/topic.dart';
+import '../../features/chat/models/topic_filter.dart';
 import '../crypto/conversation_crypto_state.dart';
 import 'app_database.dart';
+import 'codecs/placement_row_codec.dart';
 import 'sqlcipher_error_classifier.dart';
+import 'topic_tables.dart';
 
 /// Production AppDatabase backed by SQLCipher via `sqflite_sqlcipher`.
 /// Excluded from unit-test coverage (third-party I/O glue) per project policy
@@ -65,7 +70,7 @@ class AppDatabaseImpl implements AppDatabase {
     return openDatabase(
       dbPath,
       password: masterKeyHex,
-      version: 34,
+      version: 35,
       // WAL + synchronous=NORMAL. The catchup drain is the write-heaviest thing
       // this app does — one transaction per inbound message, each of which
       // under the default rollback journal costs a journal write plus a full
@@ -439,6 +444,19 @@ class AppDatabaseImpl implements AppDatabase {
                 'ALTER TABLE messages ADD COLUMN view_once_opened_at INTEGER');
           } catch (_) {/* already exists */}
         }
+        if (oldVersion < 35) {
+          // v35: chat topics. The two new tables come from _createSchema.
+          for (final column in const [
+            'topic_id TEXT',
+            'topic_t INTEGER',
+            'topic_d TEXT',
+          ]) {
+            try {
+              await db.execute('ALTER TABLE messages ADD COLUMN $column');
+            } catch (_) {/* already exists */}
+          }
+          await db.execute(_topicIndexSql);
+        }
       },
     );
   }
@@ -579,20 +597,26 @@ class AppDatabaseImpl implements AppDatabase {
     String conversationId, {
     required int limit,
     int? beforeServerTsMs,
+    TopicFilter? topic,
   }) async {
     final db = _db;
     if (db == null || limit <= 0) return const [];
-    final where = beforeServerTsMs == null
-        ? 'conversation_id = ?'
-        : 'conversation_id = ? AND server_ts < ?';
-    final whereArgs = beforeServerTsMs == null
-        ? <Object>[conversationId]
-        : <Object>[conversationId, beforeServerTsMs];
+    final clauses = <String>['conversation_id = ?'];
+    final whereArgs = <Object>[conversationId];
+    if (beforeServerTsMs != null) {
+      clauses.add('server_ts < ?');
+      whereArgs.add(beforeServerTsMs);
+    }
+    if (topic != null) {
+      final topicId = topic.topicId;
+      clauses.add(topicId == null ? 'topic_id IS NULL' : 'topic_id = ?');
+      if (topicId != null) whereArgs.add(topicId);
+    }
     // DESC + LIMIT efficiently selects the newest N matching rows; reverse
     // to ascending to match the in-memory list ordering.
     final rows = await db.query(
       'messages',
-      where: where,
+      where: clauses.join(' AND '),
       whereArgs: whereArgs,
       orderBy: 'server_ts DESC',
       limit: limit,
@@ -670,6 +694,7 @@ class AppDatabaseImpl implements AppDatabase {
         'view_once': m.viewOnce ? 1 : 0,
         'view_once_opened_at':
             m.viewOnceOpenedAt?.toUtc().millisecondsSinceEpoch,
+        ...PlacementRowCodec.encode(m.placement),
       };
 
   @override
@@ -722,6 +747,7 @@ class AppDatabaseImpl implements AppDatabase {
     await db.delete('group_members',
         where: 'conversation_id = ?', whereArgs: [conversationId]);
     await db.delete('messages', where: 'conversation_id = ?', whereArgs: [conversationId]);
+    await TopicTables.deleteForConversation(db, conversationId);
     await db.delete('conversations', where: 'id = ?', whereArgs: [conversationId]);
   }
 
@@ -790,6 +816,21 @@ class AppDatabaseImpl implements AppDatabase {
   }
 
   @override
+  Future<List<ChatMessage>> messagesByClientId(
+    String conversationId,
+    String clientMsgId,
+  ) async {
+    final db = _db;
+    if (db == null) return const [];
+    final rows = await db.query(
+      'messages',
+      where: 'conversation_id = ? AND client_msg_id = ?',
+      whereArgs: [conversationId, clientMsgId],
+    );
+    return rows.map(_messageFromRow).toList(growable: false);
+  }
+
+  @override
   Future<void> upsertMessages(String conversationId, List<ChatMessage> messages) async {
     final db = _db;
     if (db == null) return;
@@ -839,6 +880,36 @@ class AppDatabaseImpl implements AppDatabase {
     await db.delete('conversation_crypto_states');
     await db.delete('conversations');
     await db.delete('deleted_groups');
+    await TopicTables.clear(db);
+  }
+
+  @override
+  Future<List<Topic>> loadTopics(String conversationId) async {
+    final db = _db;
+    if (db == null) return const [];
+    return TopicTables.load(db, conversationId);
+  }
+
+  @override
+  Future<void> upsertTopic(Topic topic) async {
+    final db = _db;
+    if (db == null) return;
+    await TopicTables.upsert(db, topic);
+  }
+
+  @override
+  Future<void> savePendingPlacement(PendingPlacement pending) async {
+    final db = _db;
+    if (db == null) return;
+    await TopicTables.savePending(db, pending);
+  }
+
+  @override
+  Future<PendingPlacement?> takePendingPlacement(
+      String conversationId, String clientMsgId) async {
+    final db = _db;
+    if (db == null) return null;
+    return TopicTables.takePending(db, conversationId, clientMsgId);
   }
 
   @override
@@ -912,7 +983,10 @@ class AppDatabaseImpl implements AppDatabase {
         delivered_at INTEGER,
         read_at INTEGER,
         view_once INTEGER NOT NULL DEFAULT 0,
-        view_once_opened_at INTEGER
+        view_once_opened_at INTEGER,
+        topic_id TEXT,
+        topic_t INTEGER,
+        topic_d TEXT
       )
     ''');
     await db.execute(
@@ -936,9 +1010,17 @@ class AppDatabaseImpl implements AppDatabase {
     // carrying a sender-stamped expiry are indexed, so the periodic + on-resume
     // sweep (deleteExpiredMessages) never full-scans, and an app with
     // disappearing messages off carries an empty index. See schema v27.
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_messages_expires_at ON messages(expires_at) WHERE expires_at IS NOT NULL',
-    );
+    //
+    // Guarded like client_msg_id above: this runs BEFORE the upgrade ladder,
+    // and a database older than v22 has no expires_at column yet, so the
+    // CREATE threw "no such column" and failed the whole open: stuck on
+    // "Connecting..." forever (seen 2026-11-08 on an emulator upgraded from a
+    // pre-v22 database). The v27 upgrade block creates it after v22's ALTER.
+    try {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_messages_expires_at ON messages(expires_at) WHERE expires_at IS NOT NULL',
+      );
+    } catch (_) {/* column is added later in the v22 upgrade block */}
     await db.execute('''
       CREATE TABLE IF NOT EXISTS group_members (
         conversation_id TEXT NOT NULL,
@@ -958,7 +1040,15 @@ class AppDatabaseImpl implements AppDatabase {
     );
     await _createDeletedGroupsTable(db);
     await _createCryptoStateTable(db);
+    await TopicTables.create(db);
+    // Guarded like the indexes above: on an upgrade the column is added later.
+    try {
+      await db.execute(_topicIndexSql);
+    } catch (_) {/* column is added in the v35 upgrade block */}
   }
+
+  static const _topicIndexSql = 'CREATE INDEX IF NOT EXISTS idx_messages_topic '
+      'ON messages(conversation_id, topic_id, server_ts)';
 
   /// Tombstones for groups the user deleted (schema v29). Deliberately NOT
   /// foreign-keyed to `conversations` — the whole point is that the row
@@ -1248,6 +1338,7 @@ class AppDatabaseImpl implements AppDatabase {
     final waveform = row['voice_waveform'];
     final pendingKey = row['pending_upload_key'];
     return ChatMessage(
+      placement: PlacementRowCodec.decode(row),
       envelopeId: row['envelope_id'] as String,
       conversationId: row['conversation_id'] as String,
       senderDeviceId: row['sender_device_id'] as String,

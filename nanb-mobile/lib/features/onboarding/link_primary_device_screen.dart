@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/models/device_kind.dart';
@@ -145,7 +146,7 @@ class _LinkPrimaryDeviceScreenState extends ConsumerState<LinkPrimaryDeviceScree
             Text(
               '1 of 3 devices linked',
               textAlign: TextAlign.center,
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 11,
                 color: t.textFaint,
                 letterSpacing: 0.3,
@@ -259,7 +260,7 @@ class _InfoCard extends StatelessWidget {
         ),
         child: Text(
           'Scanned a QR but it isn\'t a nanb device link: $error',
-          style: monoStyle(fontSize: 11, color: t.warn).copyWith(height: 1.5),
+          style: interStyle(fontSize: 11, color: t.warn).copyWith(height: 1.5),
         ),
       );
     }
@@ -306,7 +307,7 @@ class _ConfirmCard extends StatelessWidget {
         children: [
           Text(
             'NEW DEVICE',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 10,
               color: t.textFaint,
               letterSpacing: 1,

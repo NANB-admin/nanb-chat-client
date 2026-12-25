@@ -1,6 +1,8 @@
 package us.nanb.crypto
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.wire.crypto.Ciphersuite
 import com.wire.crypto.ClientId
 import com.wire.crypto.CONVERSATION_CONFIGURATION_DEFAULT
@@ -16,7 +18,9 @@ import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 
 /**
  * Method channel handler for `nanb.crypto`. Plan B wires all MLS operations
@@ -46,6 +50,26 @@ class NanbCryptoChannel(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    /**
+     * Serial background executor for the init/wipe family of calls: keeps their
+     * mutual ordering (they used to run inline, in call order, on the main
+     * thread) without blocking the platform thread.
+     */
+    private val initScope = CoroutineScope(
+        Executors.newSingleThreadExecutor { r -> Thread(r, "nanb-mls-init") }
+            .asCoroutineDispatcher() + SupervisorJob()
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun replySuccess(result: MethodChannel.Result, value: Any?) {
+        mainHandler.post { result.success(value) }
+    }
+
+    private fun replyError(result: MethodChannel.Result, e: Throwable) {
+        mainHandler.post { result.errorFor(e) }
+    }
+
     companion object {
         /** Default ciphersuite per survey §4.3 — RFC 9420 MLS_128 baseline. */
         private val DEFAULT_CIPHERSUITE =
@@ -57,70 +81,77 @@ class NanbCryptoChannel(private val context: Context) {
     // the FCM background isolate's engine.
     internal fun onCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "mlsInit" -> {
+            // The init/wipe family used to run inline on the platform (main)
+            // thread: opening the SQLCipher store + mlsInit blocks for hundreds
+            // of ms, stalling the first frame on a cold start. They now run on a
+            // SINGLE-threaded background dispatcher (so they keep their call
+            // order relative to each other) and reply on the main thread.
+            // Every other MLS call reaches the client through
+            // MlsClientHolder.get(), which waits for an in-flight init.
+            "mlsInit" -> initScope.launch {
                 try {
                     val seed = call.argument<ByteArray>("seed")
-                        ?: return result.errorFor(
+                        ?: return@launch replyError(result,
                             IllegalArgumentException("missing seed arg")
                         )
                     if (seed.size != 32) {
-                        return result.errorFor(
+                        return@launch replyError(result,
                             IllegalArgumentException("seed must be 32 bytes, got ${seed.size}")
                         )
                     }
                     MlsClientHolder.initIfNeeded(context, seed)
-                    result.success(null)
+                    replySuccess(result, null)
                 } catch (e: Throwable) {
-                    result.errorFor(e)
+                    replyError(result, e)
                 }
             }
-            "mlsClientInit" -> {
+            "mlsClientInit" -> initScope.launch {
                 try {
                     val clientId = call.argument<String>("clientId")
-                        ?: return result.errorFor(
+                        ?: return@launch replyError(result,
                             IllegalArgumentException("missing clientId arg")
                         )
                     if (clientId.isEmpty()) {
-                        return result.errorFor(
+                        return@launch replyError(result,
                             IllegalArgumentException("clientId must be non-empty")
                         )
                     }
                     MlsClientHolder.ensureMlsClient(clientId.encodeToByteArray())
-                    result.success(null)
+                    replySuccess(result, null)
                 } catch (e: Throwable) {
-                    result.errorFor(e)
+                    replyError(result, e)
                 }
             }
-            "mlsInitReadOnly" -> {
+            "mlsInitReadOnly" -> initScope.launch {
                 try {
                     val seed = call.argument<ByteArray>("seed")
-                        ?: return result.errorFor(
+                        ?: return@launch replyError(result,
                             IllegalArgumentException("missing seed arg")
                         )
                     if (seed.size != 32) {
-                        return result.errorFor(
+                        return@launch replyError(result,
                             IllegalArgumentException("seed must be 32 bytes, got ${seed.size}")
                         )
                     }
                     MlsClientHolder.initReadOnly(context, seed)
-                    result.success(null)
+                    replySuccess(result, null)
                 } catch (e: Throwable) {
-                    result.errorFor(e)
+                    replyError(result, e)
                 }
             }
-            "mlsWipe" -> {
+            "mlsWipe" -> initScope.launch {
                 try {
                     MlsClientHolder.wipe(context)
-                    result.success(null)
+                    replySuccess(result, null)
                 } catch (e: Throwable) {
-                    result.errorFor(e)
+                    replyError(result, e)
                 }
             }
-            "mlsConsumeStoreReset" -> {
+            "mlsConsumeStoreReset" -> initScope.launch {
                 try {
-                    result.success(MlsClientHolder.consumeStoreWasReset())
+                    replySuccess(result, MlsClientHolder.consumeStoreWasReset())
                 } catch (e: Throwable) {
-                    result.errorFor(e)
+                    replyError(result, e)
                 }
             }
             "mintKeyPackages" -> scope.launch {
@@ -419,11 +450,26 @@ class NanbCryptoChannel(private val context: Context) {
                             null
                         }
                     }
+                    // Application messages that arrived BEFORE this Commit created
+                    // their epoch: CoreCrypto answered each of those envelopes with
+                    // MlsException.BufferedFutureMessage (-> mls_buffered_future),
+                    // stored them, and hands their plaintext back HERE once the
+                    // Commit is processed. Dropping this list loses those messages.
+                    // senderClientId decodes exactly like the top-level one above.
+                    val buffered: List<Map<String, Any?>> =
+                        decrypted.bufferedMessages.orEmpty().map { b ->
+                            mapOf<String, Any?>(
+                                "plaintext" to b.message,
+                                "senderClientId" to
+                                    b.senderClientId?.copyBytes()?.decodeToString(),
+                            )
+                        }
                     val payload = mapOf<String, Any?>(
                         "plaintext" to maybePlaintext,
                         "selfRemoved" to selfRemoved,
                         "newEpoch" to newEpoch,
                         "senderClientId" to senderClientId,
+                        "buffered" to buffered,
                     )
                     result.success(payload)
                 } catch (e: Throwable) {

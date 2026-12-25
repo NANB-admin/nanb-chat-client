@@ -6,7 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../../core/models/jwt_session.dart';
 import 'local_account_wipe.dart';
 import 'resume_auth_screen.dart';
@@ -20,8 +20,12 @@ import 'widgets/onb_shell.dart';
 ///    first-run experience.
 ///  - **Resume** (a non-destructive sign-out left the session + chat history on
 ///    disk): a prominent "Continue as @username" that reattaches the same
-///    device in one tap, plus a guarded "use a different account" that wipes
-///    local state first (so a switch can't re-open the old account's database).
+///    device in one tap, a "Sign in with recovery phrase" that does the same
+///    after checking the phrase (it must NOT wipe: signing back in by phrase
+///    used to mean "use a different account" → restore, which lost every chat
+///    and sticker), plus a guarded, clearly destructive "use a different
+///    account" that wipes local state first (so a switch can't re-open the old
+///    account's database).
 class WelcomeScreen extends ConsumerStatefulWidget {
   const WelcomeScreen({super.key});
 
@@ -68,7 +72,7 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
               children: [
                 Text(
                   'Chat',
-                  style: monoStyle(
+                  style: interStyle(
                     fontSize: 12,
                     color: t.accent,
                     letterSpacing: 4,
@@ -151,14 +155,24 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
           fullWidth: true,
           onPressed: _resuming ? null : () => _resume(handle),
         ),
-        const SizedBox(height: 10),
-        TextButton(
-          onPressed: _resuming ? null : _useDifferentAccount,
-          child: Text(
-            'Use a different account',
-            style: monoStyle(
+        const SizedBox(height: 12),
+        NanbButton(
+          label: 'Sign in with recovery phrase',
+          kind: NanbButtonKind.secondary,
+          fullWidth: true,
+          onPressed:
+              _resuming ? null : () => _resume(handle, phraseOnly: true),
+        ),
+        // Kept well apart from the sign-in actions so it isn't hit by mistake.
+        const SizedBox(height: 28),
+        TextButton.icon(
+          onPressed: _resuming ? null : () => _useDifferentAccount(handle),
+          icon: Icon(Icons.delete_outline, size: 16, color: t.danger),
+          label: Text(
+            'Erase and use a different account',
+            style: interStyle(
               fontSize: 11.5,
-              color: t.textMuted,
+              color: t.danger,
               letterSpacing: 0.3,
             ),
           ),
@@ -190,7 +204,7 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
           onPressed: () => context.push(Routes.linkNewDevice),
           child: Text(
             'Link this device to an existing account',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 11.5,
               color: t.textMuted,
               letterSpacing: 0.3,
@@ -201,7 +215,7 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     );
   }
 
-  Future<void> _resume(String handle) async {
+  Future<void> _resume(String handle, {bool phraseOnly = false}) async {
     // Require an unlock before reattaching the kept session. Shown as a raw
     // Navigator page (not a go_router route) so the manual-sign-out redirect
     // doesn't bounce it back to /welcome. Backing out leaves the user on the
@@ -209,7 +223,8 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     final authed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => ResumeAuthScreen(handle: handle),
+        builder: (_) =>
+            ResumeAuthScreen(handle: handle, phraseOnly: phraseOnly),
       ),
     );
     if (authed != true || !mounted) return;
@@ -224,25 +239,30 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     if (mounted) context.go(Routes.chatList);
   }
 
-  Future<void> _useDifferentAccount() async {
+  Future<void> _useDifferentAccount(String handle) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Use a different account?'),
-        content: const Text(
-          'This permanently clears the signed-out account\'s chat history, '
-          'messages, and keys from this device so another account can sign in. '
-          'The account itself stays on the server — you can restore it later '
-          'with its recovery phrase.',
+        title: const Text('Erase this device?'),
+        content: Text(
+          'This permanently deletes $handle\'s chats, messages, keys and '
+          'stickers from this device so another account can sign in. They '
+          'can\'t be brought back, not even with the recovery phrase.\n\n'
+          'To sign back in as $handle and keep everything, cancel and tap '
+          '"Continue as $handle" or "Sign in with recovery phrase".',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          FilledButton.tonal(
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Continue'),
+            child: const Text('Erase'),
           ),
         ],
       ),
@@ -277,7 +297,7 @@ class _CryptoBadge extends StatelessWidget {
           Expanded(
             child: Text.rich(
               TextSpan(
-                style: monoStyle(
+                style: interStyle(
                   fontSize: 10.5,
                   color: t.textMuted,
                   letterSpacing: 0.3,

@@ -40,7 +40,7 @@ android {
         // Pinned (not flutter.targetSdkVersion) so a Flutter SDK bump can't
         // silently move the target out from under Google Play's requirement.
         // Play currently mandates API 35 (Android 15) for new/updated apps; 36
-        // clears that with a year of margin and matches Flutter 3.44's default.
+        // clears that with a year of margin and matches Flutter 3.50's default.
         // Must stay <= compileSdk (inherited from Flutter: 36). Bump when Play
         // raises the floor.
         targetSdk = 36

@@ -161,6 +161,22 @@ class SealedEnvelope {
     required List<int> recipientX25519PrivKey,
     required List<int> sealed,
   }) async {
+    final recipientKeyPair =
+        await _x25519.newKeyPairFromSeed(List<int>.from(recipientX25519PrivKey));
+    return openWithKeyPair(recipientKeyPair: recipientKeyPair, sealed: sealed);
+  }
+
+  /// [open] for a caller that already holds the recipient's key pair.
+  ///
+  /// Deriving a key pair from the private bytes costs a full X25519 scalar
+  /// multiplication (the public half is computed eagerly), and `open` used to
+  /// pay it for EVERY inbound envelope even though the device key never
+  /// changes. A catch-up of N sealed envelopes therefore did 2N multiplications
+  /// where N is the floor (the ECDH with the sender's ephemeral key).
+  Future<Uint8List> openWithKeyPair({
+    required SimpleKeyPair recipientKeyPair,
+    required List<int> sealed,
+  }) async {
     if (sealed.length < _minLen) {
       throw const FormatException('sealed envelope too short');
     }
@@ -173,8 +189,6 @@ class SealedEnvelope {
     final mac = Mac(sealed.sublist(sealed.length - _tagLen));
     final cipherText = sealed.sublist(_headerLen, sealed.length - _tagLen);
 
-    final recipientKeyPair =
-        await _x25519.newKeyPairFromSeed(List<int>.from(recipientX25519PrivKey));
     final recipientPub = await recipientKeyPair.extractPublicKey();
     final key = await _deriveKey(
       keyPair: recipientKeyPair,

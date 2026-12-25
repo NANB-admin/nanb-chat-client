@@ -1,15 +1,17 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
 
 import '../../app/design_tokens.dart';
+import '../../app/group_call_provider.dart';
 import '../../app/providers.dart';
 import '../../app/split_view/split_view_scope.dart';
 import '../../app/router.dart';
@@ -18,6 +20,7 @@ import '../../core/gif/gif_result.dart';
 import '../../core/network/connection_state.dart' as conn;
 import '../../core/network/tor/tor_status.dart';
 import '../../core/platform/secure_screen.dart';
+import '../../core/platform/web_file_picker.dart';
 import '../calls/models/call_signal.dart';
 import 'conversations_notifier.dart';
 import 'models/chat_message.dart';
@@ -25,20 +28,34 @@ import 'models/conversation.dart';
 import 'models/conversation_kind.dart';
 import 'models/message_kind.dart';
 import 'models/sticker.dart';
+import 'models/sticker_too_large_exception.dart';
 import 'send_error_text.dart';
 import 'services/sticker_bytes_loader.dart';
+import 'services/sticker_clip_codec.dart';
 import 'services/sticker_marker.dart';
 import 'sticker_providers.dart';
 import 'widgets/sticker_editor_screen.dart';
 import 'voice/voice_recorder_sheet.dart';
+import 'models/chunked_media_limits.dart';
+import 'services/media_chunk_source.dart';
+import 'services/xfile_chunk_source.dart';
 import 'widgets/attach_sheet.dart';
 import 'models/effective_chat_background.dart';
 import 'widgets/chat_background_view.dart';
+import 'models/topic_view.dart';
+import 'thread_topic_actions.dart';
+import 'thread_topics_controller.dart';
+import 'widgets/selection_bar.dart';
+import 'widgets/topic_bar.dart';
+import 'services/composer_draft_store.dart';
+import 'services/unread_divider_anchor.dart';
 import 'widgets/chat_composer.dart';
 import 'widgets/chat_top_bar.dart';
 import 'widgets/connection_banner.dart';
 import 'widgets/conversation_loading_view.dart';
 import 'widgets/emoji_picker_sheet.dart';
+import 'widgets/photo_confirm_sheet.dart';
+import 'recent_emoji_providers.dart';
 import 'widgets/attachment_preview_card.dart';
 import 'widgets/media_batch_caption_screen.dart';
 import 'widgets/report_sheet.dart';
@@ -61,6 +78,7 @@ class ChatThreadScreen extends ConsumerStatefulWidget {
 
 class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   final _composer = TextEditingController();
+  late final ComposerDraftStore _drafts;
   final _composerFocus = FocusNode();
   final _picker = ImagePicker();
   final _scroll = ScrollController();
@@ -86,6 +104,12 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   /// The message currently being replied to (drives the composer reply
   /// banner). Null when not replying.
   ChatMessage? _replyTo;
+
+  /// Where the "New messages" divider sits for this visit.
+  final _unreadDivider = UnreadDividerAnchor();
+
+  /// The topic view and message selection of this thread.
+  late final ThreadTopicsController _topics;
 
   /// The own message being edited; the composer holds its text until sent.
   ChatMessage? _editing;
@@ -156,6 +180,9 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     // Mark this thread as the one on screen so its inbound messages don't also
     // raise a notification while the user is actively reading them.
     _notifier.setOpenConversation(widget.conversationId);
+    // Before the markRead below clears the unread count.
+    final opened = _notifier.byId(widget.conversationId);
+    if (opened != null) _unreadDivider.resolve(opened);
     Future.microtask(() async {
       _notifier.markRead(widget.conversationId);
       // Keep the peer's display name + device list current while the thread is
@@ -168,6 +195,24 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     });
     _scroll.addListener(_maybeLoadOlder);
     _scroll.addListener(_updateJumpToLatest);
+    final notifier = ref.read(conversationsProvider);
+    _topics = ThreadTopicsController(
+      notifier.topics,
+      widget.conversationId,
+      messages: () =>
+          notifier.byId(widget.conversationId)?.messages ??
+          const <ChatMessage>[],
+    )..addListener(_onTopicsChanged);
+    // After the first frame: opening a view notifies listeners.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_topics.start());
+    });
+    _drafts = ref.read(composerDraftStoreProvider);
+    final draft = _drafts.draftOf(widget.conversationId);
+    _composer.value = TextEditingValue(
+      text: draft,
+      selection: TextSelection.collapsed(offset: draft.length),
+    );
     _composer.addListener(_onComposerChanged);
     // Summoning the keyboard (tapping the text field) closes the emoji panel —
     // the two share the same bottom slot, so only one shows at a time.
@@ -284,8 +329,13 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     // Use the cached notifier: ref.read() is illegal during dispose.
     _notifier.setOpenConversation(null);
     _composer.removeListener(_onComposerChanged);
+    // An edit's text is the message's own, not a draft.
+    _drafts.save(widget.conversationId, _editing == null ? _composer.text : '');
     _composerFocus.removeListener(_onComposerFocusChanged);
     _composerFocus.dispose();
+    _topics
+      ..removeListener(_onTopicsChanged)
+      ..dispose();
     _typingStopTimer?.cancel();
     // Best-effort: tell the peer we stopped typing as we leave.
     if (_typingSent) {
@@ -310,6 +360,26 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
 
   /// Keyboard ↔ panel are mutually exclusive: when the text field gains focus
   /// (keyboard appears), drop the emoji panel so they don't stack.
+  void _onTopicsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Opens [view] and pages in older history until it has something to show.
+  Future<void> _openTopicView(TopicView view) async {
+    _topics.open(view);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    final notifier = ref.read(conversationsProvider);
+    for (var page = 0; page < 20 && mounted && _topics.view == view; page++) {
+      final convo = notifier.byId(widget.conversationId);
+      if (convo == null ||
+          !convo.hasMoreOlderMessages ||
+          _topics.visible(convo.messages).length >= 20) {
+        return;
+      }
+      await notifier.loadOlderMessages(widget.conversationId);
+    }
+  }
+
   void _onComposerFocusChanged() {
     if (_composerFocus.hasFocus && _showEmojiPanel) {
       setState(() => _showEmojiPanel = false);
@@ -318,7 +388,20 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
 
   /// Emoji button: open the inline panel (hiding the keyboard first) or, if
   /// it's already open, close it and return to the keyboard.
+  /// Whether the emoji panel was opened for its sticker tab.
+  bool _emojiStartsOnStickers = false;
+
+  void _openStickers() {
+    if (!mounted) return;
+    _composerFocus.unfocus();
+    setState(() {
+      _showEmojiPanel = true;
+      _emojiStartsOnStickers = true;
+    });
+  }
+
   void _toggleEmojiPanel() {
+    _emojiStartsOnStickers = false;
     if (_showEmojiPanel) {
       setState(() => _showEmojiPanel = false);
       _composerFocus.requestFocus();
@@ -440,8 +523,27 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
 
   /// [_jumpToMessage] by envelope id — also used by a reply's quoted preview,
   /// whose original may be gone (deleted / expired), in which case we say so.
-  Future<void> _jumpToEnvelope(String id) async {
-    if (id.isEmpty) return;
+  Future<void> _jumpToEnvelope(String stored) async {
+    if (stored.isEmpty) return;
+    // `stored` is `<envelopeId>[#<clientMsgId>]` (see ReplyRef.storedId): the
+    // envelope id is per-device, so also match the stable client id.
+    final hash = stored.indexOf('#');
+    var id = hash < 0 ? stored : stored.substring(0, hash);
+    final cid = hash < 0 || hash == stored.length - 1
+        ? null
+        : stored.substring(hash + 1);
+    String? resolve(Iterable<ChatMessage> msgs) {
+      for (final x in msgs) {
+        if (x.envelopeId == id) return x.envelopeId;
+      }
+      if (cid != null) {
+        for (final x in msgs) {
+          if (x.clientMsgId == cid) return x.envelopeId;
+        }
+      }
+      return null;
+    }
+
     if (_searching) {
       setState(() {
         _searching = false;
@@ -455,7 +557,11 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     while (guard++ < 60) {
       final convo = notifier.byId(widget.conversationId);
       if (convo == null) return;
-      if (convo.messages.any((x) => x.envelopeId == id)) break;
+      final found = resolve(convo.messages);
+      if (found != null) {
+        id = found;
+        break;
+      }
       if (!convo.hasMoreOlderMessages) {
         // Not on disk (e.g. the original expired or was deleted).
         if (mounted) {
@@ -469,6 +575,13 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     }
     if (!mounted) return;
     setState(() {}); // make sure the loaded message + its key are in the tree
+    // The original may be in another topic than the one showing.
+    for (final x in notifier.byId(widget.conversationId)?.messages ??
+        const <ChatMessage>[]) {
+      if (x.envelopeId == id && !_topics.view.includes(x)) {
+        _topics.open(TopicView.of(x.topicId));
+      }
+    }
 
     // 2. Bring the target into the lazy list's build range, then centre it.
     for (var attempt = 0; attempt < 40; attempt++) {
@@ -487,13 +600,14 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
       // Not laid out yet — determine the direction to the target and nudge.
       final convo = notifier.byId(widget.conversationId);
       if (convo == null) return;
-      final targetIdx = convo.messages.indexWhere((x) => x.envelopeId == id);
+      final shown = _topics.visible(convo.messages);
+      final targetIdx = shown.indexWhere((x) => x.envelopeId == id);
       if (targetIdx < 0) return;
       // Highest message index currently laid out (newest on screen). The target
       // is newer than the viewport iff its index is greater.
       int? maxLaid;
-      for (var i = 0; i < convo.messages.length; i++) {
-        if (_messageKeys[convo.messages[i].envelopeId]?.currentContext !=
+      for (var i = 0; i < shown.length; i++) {
+        if (_messageKeys[shown[i].envelopeId]?.currentContext !=
             null) {
           maxLaid = (maxLaid == null || i > maxLaid) ? i : maxLaid;
         }
@@ -588,6 +702,18 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     }
   }
 
+  /// Quotes [m] and puts the cursor in the composer so typing can start at once.
+  void _startReply(ChatMessage m) {
+    setState(() => _replyTo = m);
+    if (_composerFocus.hasFocus) {
+      // Already focused, but the keyboard may have been dismissed; requesting
+      // focus again would not bring it back.
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+    } else {
+      _composerFocus.requestFocus();
+    }
+  }
+
   void _startEdit(ChatMessage m) {
     setState(() {
       _editing = m;
@@ -616,6 +742,14 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     if (!ok && mounted && text != target.body) {
       _showError('Couldn’t edit — messages can be edited for 15 minutes.');
     }
+  }
+
+  /// Takes the pending reply target (clearing the banner) so media sent as a
+  /// reply carries the quote exactly once.
+  ChatMessage? _takeReply() {
+    final r = _replyTo;
+    if (r != null && mounted) setState(() => _replyTo = null);
+    return r;
   }
 
   Future<void> _send() async {
@@ -713,7 +847,12 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       final mime = picked.mimeType ?? _guessMimeFromName(picked.name);
-      await _confirmAndSendImage(bytes, mime);
+      await _confirmAndSendImage(
+        bytes,
+        mime,
+        fileName: picked.name,
+        source: source == ImageSource.camera ? 'Camera' : 'Photo library',
+      );
     } catch (e) {
       _showSendError(e);
     } finally {
@@ -778,11 +917,20 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         ));
       }
       if (!mounted) return;
+      // One photo gets the "Choose a photo" sheet; several get the pager.
+      if (images.length == 1) {
+        await _confirmAndSendImage(
+          images.single.bytes,
+          images.single.mime,
+          fileName: picked.single.name,
+        );
+        return;
+      }
       final captions = await Navigator.of(context).push<List<String>>(
         MaterialPageRoute(
           fullscreenDialog: true,
           builder: (_) => MediaBatchCaptionScreen(
-            title: images.length > 1 ? 'Send photos' : 'Send image',
+            title: 'Send photos',
             initialFirstCaption: _composer.text,
             previews: [
               for (final i in images)
@@ -806,6 +954,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         return;
       }
       final viewOnce = _takeViewOnce();
+      final replyTo = _takeReply();
       for (var n = 0; n < images.length; n++) {
         await ref.read(conversationsProvider).sendImage(
               conversationId: widget.conversationId,
@@ -814,6 +963,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
               mimeType: images[n].mime,
               caption: captions[n],
               viewOnce: viewOnce,
+              replyTo: n == 0 ? replyTo : null,
             );
       }
     } catch (e) {
@@ -823,16 +973,34 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     }
   }
 
-  Future<void> _confirmAndSendImage(Uint8List bytes, String mimeType) async {
+  /// An image pasted into the composer: same caption-and-send flow as a
+  /// gallery pick. Ignored while another attachment is in flight.
+  Future<void> _pasteImage(Uint8List bytes, String mime) async {
+    if (_attachBusy || !mounted) return;
+    setState(() => _attachBusy = true);
+    try {
+      await _confirmAndSendImage(bytes, mime, source: 'Pasted');
+    } catch (e) {
+      _showSendError(e);
+    } finally {
+      if (mounted) setState(() => _attachBusy = false);
+    }
+  }
+
+  Future<void> _confirmAndSendImage(
+    Uint8List bytes,
+    String mimeType, {
+    String? fileName,
+    String source = 'Photo library',
+  }) async {
     if (!mounted) return;
-    final caption = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => MediaCaptionScreen(
-          bytes: bytes,
-          initialCaption: _composer.text,
-        ),
-      ),
+    final caption = await PhotoConfirmSheet.show(
+      context,
+      bytes: bytes,
+      mimeType: mimeType,
+      fileName: fileName,
+      source: source,
+      initialCaption: _composer.text,
     );
     if (caption == null || !mounted) return;
     _composer.clear();
@@ -851,6 +1019,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         mimeType: mimeType,
         caption: caption,
         viewOnce: _takeViewOnce(),
+        replyTo: _takeReply(),
       );
     } catch (_) {
       // Restore the caption after failure without overwriting a newer draft.
@@ -885,6 +1054,9 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         break;
       case AttachAction.file:
         await _pickAndSendFile();
+        break;
+      case AttachAction.sticker:
+        _openStickers();
         break;
     }
   }
@@ -929,11 +1101,18 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         _showError('Could not download GIF.');
         return;
       }
-      await _confirmAndSendImage(Uint8List.fromList(bytes), 'image/gif');
+      await _confirmAndSendImage(
+        Uint8List.fromList(bytes),
+        'image/gif',
+        source: 'GIPHY',
+      );
     } catch (e) {
+      // Clear the transient "Loading…" snackbar BEFORE showing the error. The
+      // finally block must NOT hide snackbars: it also runs after the early
+      // `_showError(...); return;` paths and would dismiss that error instantly.
+      messenger.hideCurrentSnackBar();
       _showSendError(e);
     } finally {
-      messenger.hideCurrentSnackBar();
       if (mounted) setState(() => _attachBusy = false);
     }
   }
@@ -950,13 +1129,20 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         _showError('No active session.');
         return;
       }
-      final bytes = await loadStickerBytes(sticker);
+      final store = ref.read(userStickerStoreProvider);
+      final bytes = await loadStickerBytes(sticker, store);
+      if (sticker.isUserMade) {
+        // The one just used moves to the front of the list. Ordering is a
+        // convenience, so a failure here must not stop the send.
+        unawaited(store.markUsed(sticker).catchError((Object _) {}));
+      }
       await ref.read(conversationsProvider).sendImage(
             conversationId: widget.conversationId,
             myDeviceId: session.deviceId,
             imageBytes: bytes,
             mimeType: sticker.mimeType,
             filename: StickerMarker.filenameFor(sticker.mimeType),
+            replyTo: _takeReply(),
           );
     } catch (e) {
       _showSendError(e);
@@ -977,18 +1163,27 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         );
         return;
       }
+      // A sticker that came with a voice clip keeps it; the crop / rotate
+      // editor only ever sees the image.
+      final parts = StickerClipCodec.unpack(bytes);
       // Let the user crop / rotate before it becomes a sticker.
-      final edited =
-          await editSticker(context, bytes, m.mediaMime ?? 'image/jpeg');
+      final edited = await editSticker(
+          context, parts.image, m.mediaMime ?? 'image/jpeg');
       if (edited == null) return;
-      final saved = await ref
-          .read(stickerCollectorProvider)
-          .addFromBytes(edited.bytes, edited.mimeType);
+      final saved = await ref.read(stickerCollectorProvider).addFromBytes(
+            edited.bytes,
+            edited.mimeType,
+            clip: parts.clip,
+          );
       messenger.showSnackBar(SnackBar(
         content: Text(saved == null
             ? "Couldn't add that image."
             : 'Added to your stickers'),
       ));
+    } on StickerTooLargeException {
+      messenger.showSnackBar(
+        const SnackBar(content: Text(StickerTooLargeException.message)),
+      );
     } catch (_) {
       messenger.showSnackBar(
         const SnackBar(content: Text("Couldn't add that image.")),
@@ -1023,6 +1218,13 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
 
   Future<void> _pickAndSendFile() async {
     if (_attachBusy) return;
+    // In a browser the dialog is opened BEFORE the screen is marked busy: if the
+    // dialog is dismissed the picker may never report it, and a latched busy flag
+    // would leave the attach button dead until the page is reloaded.
+    final webFiles =
+        kIsWeb ? await pickBrowserFiles(multiple: true) : const <PickedBrowserFile>[];
+    if (kIsWeb && webFiles.isEmpty) return;
+    if (!mounted) return;
     setState(() => _attachBusy = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -1033,23 +1235,39 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
       // The system file picker is a separate activity — don't re-trip the app
       // lock when the user returns with their selection.
       ref.read(appLockControllerProvider).suppressNextBackgroundLock();
-      final res = await FilePicker.platform.pickFiles(
-        type: FileType.any,
-        withData: false,
-        allowMultiple: true,
-      );
-      if (res == null || res.files.isEmpty) return;
-      final files = res.files;
+      // Normalise both pickers to (name, size, read bytes).
+      final files = <({String name, int size, Future<List<int>> Function() read})>[];
+      if (kIsWeb) {
+        for (final w in webFiles) {
+          final size = await w.length();
+          files.add((name: w.name, size: size, read: () => w.read(0, size)));
+        }
+      } else {
+        final res = await FilePicker.platform.pickFiles(
+          type: FileType.any,
+          withData: false,
+          allowMultiple: true,
+        );
+        if (res == null || res.files.isEmpty) return;
+        for (final f in res.files) {
+          final path = f.path;
+          if (path == null) {
+            _showError('Could not read ${f.name}.');
+            return;
+          }
+          files.add((
+            name: f.name,
+            size: f.size,
+            read: () => File(path).readAsBytes(),
+          ));
+        }
+      }
       // Reject oversize BEFORE reading any bytes (server caps encrypted media
       // at NANB_MEDIA_MAX_SIZE_MB=100 MB). size is known from metadata, so we
       // never load a too-big file into memory.
       for (final f in files) {
         if (f.size > 100 * 1024 * 1024) {
           _showError('${f.name} is too large (100 MB max).');
-          return;
-        }
-        if (f.path == null) {
-          _showError('Could not read ${f.name}.');
           return;
         }
       }
@@ -1091,7 +1309,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         );
         // File.readAsBytes is async and runs on dart:io's worker pool, so the UI
         // thread stays responsive while a large file loads.
-        final bytes = await File(files[n].path!).readAsBytes();
+        final bytes = await files[n].read();
         messenger.hideCurrentSnackBar();
         await ref.read(conversationsProvider).sendFile(
               conversationId: widget.conversationId,
@@ -1103,9 +1321,12 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
             );
       }
     } catch (e) {
+      // Clear the transient "Loading…" snackbar BEFORE showing the error. The
+      // finally block must NOT hide snackbars: it also runs after the early
+      // `_showError(...); return;` paths and would dismiss that error instantly.
+      messenger.hideCurrentSnackBar();
       _showSendError(e);
     } finally {
-      messenger.hideCurrentSnackBar();
       if (mounted) setState(() => _attachBusy = false);
     }
   }
@@ -1125,32 +1346,79 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     if (source == ImageSource.camera && !await _ensureCameraPermission()) {
       return;
     }
+    // In a browser the gallery pick reads the chosen File directly (the image
+    // picker's XFile would fetch a blob: URL, which the site's CSP blocks). The
+    // dialog opens BEFORE the screen is marked busy, so a dismissed dialog can
+    // never leave the attach button dead.
+    final webVideos = (kIsWeb && source == ImageSource.gallery)
+        ? await pickBrowserFiles(accept: 'video/*')
+        : const <PickedBrowserFile>[];
+    if (kIsWeb && source == ImageSource.gallery && webVideos.isEmpty) return;
+    if (!mounted) return;
     setState(() => _attachBusy = true);
     try {
       // External camera/gallery activity — don't re-prompt the app lock on return.
       ref.read(appLockControllerProvider).suppressNextBackgroundLock();
-      final picked = await _picker.pickVideo(
-        source: source,
-        maxDuration: const Duration(minutes: 5),
-      );
-      if (picked == null) return;
+      // Everywhere else (and for the camera) the image picker is used.
+      final String name;
+      final String mime;
+      final int videoBytes;
+      final MediaChunkSource Function() largeSource;
+      final Future<List<int>> Function() readAll;
+      if (kIsWeb && source == ImageSource.gallery) {
+        final chosen = webVideos.first;
+        name = chosen.name;
+        mime = chosen.mimeType.isEmpty ? 'video/mp4' : chosen.mimeType;
+        videoBytes = await chosen.length();
+        largeSource = () => chosen;
+        readAll = () => chosen.read(0, videoBytes);
+      } else {
+        final picked = await _picker.pickVideo(
+          source: source,
+          maxDuration: const Duration(minutes: 5),
+        );
+        if (picked == null) return;
+        name = picked.name;
+        mime = picked.mimeType ?? 'video/mp4';
+        videoBytes = await picked.length();
+        largeSource = () => XFileChunkSource(picked);
+        readAll = picked.readAsBytes;
+      }
       // Check the size from metadata before loading the bytes, so a too-big
-      // clip never gets read into memory (and can't jank the UI).
-      if (await picked.length() > 100 * 1024 * 1024) {
-        _showError('Video too large (100 MB max). Try a shorter clip.');
+      // clip never gets read into memory (and can't jank the UI). Up to the
+      // single-object cap it is sent whole; above it, it is streamed in chunks
+      // (on the web too — the browser reads the picked file one slice at a time).
+      const maxVideoBytes = ChunkedMediaLimits.maxTotalBytes;
+      if (videoBytes > maxVideoBytes) {
+        _showError(
+            'Video too large (${maxVideoBytes ~/ (1024 * 1024)} MB max). Try a shorter clip.');
         return;
       }
       if (!mounted) return;
       final caption = await _askCaption(
         title: 'Send video',
         icon: Icons.videocam_outlined,
-        name: picked.name,
-        sizeBytes: await picked.length(),
+        name: name,
+        sizeBytes: videoBytes,
       );
       if (caption == null) return;
       final session = await ref.read(sessionRepositoryProvider).current();
       if (session == null) {
         _showError('No active session.');
+        return;
+      }
+      if (videoBytes > ChunkedMediaLimits.maxSingleBlobBytes) {
+        // Large video: hand over the picked file itself; it is read in chunks
+        // as it uploads, never fully into memory.
+        await ref.read(conversationsProvider).sendLargeVideo(
+              conversationId: widget.conversationId,
+              myDeviceId: session.deviceId,
+              source: largeSource(),
+              mimeType: mime,
+              caption: caption,
+              viewOnce: _takeViewOnce(),
+            );
+        _composer.clear();
         return;
       }
       messenger.showSnackBar(
@@ -1159,7 +1427,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
           duration: Duration(seconds: 30),
         ),
       );
-      final bytes = await picked.readAsBytes();
+      final bytes = await readAll();
       messenger.hideCurrentSnackBar();
       await ref
           .read(conversationsProvider)
@@ -1167,15 +1435,18 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
             conversationId: widget.conversationId,
             myDeviceId: session.deviceId,
             videoBytes: bytes,
-            mimeType: picked.mimeType ?? 'video/mp4',
+            mimeType: mime,
             caption: caption,
             viewOnce: _takeViewOnce(),
           );
       _composer.clear();
     } catch (e) {
+      // Clear the transient "Loading…" snackbar BEFORE showing the error. The
+      // finally block must NOT hide snackbars: it also runs after the early
+      // `_showError(...); return;` paths and would dismiss that error instantly.
+      messenger.hideCurrentSnackBar();
       _showSendError(e);
     } finally {
-      messenger.hideCurrentSnackBar();
       if (mounted) setState(() => _attachBusy = false);
     }
   }
@@ -1334,7 +1605,12 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     // receipt. markRead no-ops when there's nothing unread, so this stays cheap
     // across the rebuilds an inbound message triggers. Deferred off the build
     // frame because markRead calls notifyListeners().
-    if (conv.unreadCount > 0) {
+    //
+    // Only while the app / browser tab is actually in the foreground: a message
+    // that lands while the tab is hidden has NOT been read, so it must stay
+    // unread (the tab title shows the count) and send no read receipt. The
+    // notifier reads the open thread when the app comes back to the foreground.
+    if (conv.unreadCount > 0 && ref.read(conversationsProvider).appInForeground) {
       Future.microtask(() {
         if (mounted) {
           ref.read(conversationsProvider).markRead(widget.conversationId);
@@ -1362,6 +1638,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
       prefs.chatBackgroundPath,
     );
     final isGroup = conv.kind == ConversationKind.group;
+    final firstUnreadId = _unreadDivider.resolve(conv);
     // Prefer the peer's display name (group name for groups), falling back to
     // the @username when none is set.
     final topBarName = ref.read(conversationsProvider).displayNameFor(conv);
@@ -1442,14 +1719,20 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                 onTitleTap: onTitleTap,
                 // Voice call: shown only for a callable 1:1 (accepted,
                 // non-blocked). Places the call; the CallOverlay shows the UI.
-                onCall: (!isGroup &&
-                        ref.read(conversationsProvider).isCallable(conv.id))
-                    ? () => ref.read(callControllerProvider).placeCall(
-                          conversationId: conv.id,
-                          peerAccountId: conv.peerAccountId,
-                          peerUsername: conv.peerUsername,
-                        )
-                    : null,
+                onCall: isGroup
+                    // Group: voice only (no group video yet).
+                    ? (ref.read(conversationsProvider).isGroupCallable(conv.id)
+                        ? () => ref
+                            .read(groupCallControllerProvider)
+                            .placeCall(conversationId: conv.id)
+                        : null)
+                    : (ref.read(conversationsProvider).isCallable(conv.id)
+                        ? () => ref.read(callControllerProvider).placeCall(
+                              conversationId: conv.id,
+                              peerAccountId: conv.peerAccountId,
+                              peerUsername: conv.peerUsername,
+                            )
+                        : null),
                 // Video call: same gating as voice; secures camera + mic first.
                 onVideoCall: (!isGroup &&
                         ref.read(conversationsProvider).isCallable(conv.id))
@@ -1466,6 +1749,25 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                 },
               ),
               const ConnectionBanner(),
+              if (!_searching && !_topics.selecting && !conv.pending)
+                TopicBar(
+                  view: _topics.view,
+                  topics: _topics.topics,
+                  unreadOf: (topicId) => _topics.service.unread
+                      .countOf(widget.conversationId, topicId),
+                  onOpen: (view) => unawaited(_openTopicView(view)),
+                  onCreate: () => unawaited(
+                      ThreadTopicActions(_topics).create(context)),
+                  onManage: (topic) => unawaited(
+                      ThreadTopicActions(_topics).manage(context, topic)),
+                ),
+              if (_topics.selecting)
+                SelectionBar(
+                  count: _topics.selectedCount,
+                  onCancel: _topics.clearSelection,
+                  onMove: () => unawaited(ThreadTopicActions(_topics)
+                      .move(context, _topics.selectedMessages)),
+                ),
               if (_searching)
                 ThreadSearchBar(
                   t: t,
@@ -1508,7 +1810,13 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                   behavior: HitTestBehavior.translucent,
                   onTap: () => FocusScope.of(context).unfocus(),
                   child: MessagesList(
-                    messages: _searching ? _searchResults : conv.messages,
+                    messages: _searching
+                        ? _searchResults
+                        : _topics.visible(conv.messages),
+                    topics: _searching ? null : _topics,
+                    firstUnreadId: _searching ? null : firstUnreadId,
+                    onMove: (m) => unawaited(
+                        ThreadTopicActions(_topics).move(context, [m])),
                     hasMoreOlderMessages:
                         _searching ? false : conv.hasMoreOlderMessages,
                     scrollController: _scroll,
@@ -1516,7 +1824,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                     notifier: ref.read(conversationsProvider),
                     isGroup: isGroup,
                     members: conv.members,
-                    onReply: (m) => setState(() => _replyTo = m),
+                    onReply: _startReply,
                     onEdit: _searching ? null : _startEdit,
                     onAddToStickers: _addToStickers,
                     // Search mode: highlight the term + tap a result to jump.
@@ -1599,26 +1907,27 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                         if (_editing != null)
                           ReplyComposerBanner(
                             t: t,
-                            sender: 'Editing message',
+                            title: 'Editing message',
                             preview: _replyPreviewText(_editing!),
                             onCancel: _cancelEdit,
                           )
                         else if (_replyTo != null)
                           ReplyComposerBanner(
                             t: t,
-                            sender: _replyTo!.mine
-                                ? 'You'
-                                : (conv.kind == ConversationKind.group
-                                      ? _groupSenderName(conv, _replyTo!)
-                                      : conv.peerUsername),
+                            title:
+                                'Replying to ${_replyTo!.mine ? 'You' : (conv.kind == ConversationKind.group ? _groupSenderName(conv, _replyTo!) : conv.peerUsername)}',
                             preview: _replyPreviewText(_replyTo!),
                             onCancel: () => setState(() => _replyTo = null),
                           ),
+                        // In All, a reply goes to the quoted message's topic.
+                        if (_topics.view.isAll && _replyTo?.topicId != null)
+                          Text('Sends to # ${_topics.nameOf(_replyTo!.topicId)}'),
                         ChatComposer(
                           controller: _composer,
                           focusNode: _composerFocus,
                           onSend: _send,
                           onAttach: _attachBusy ? null : _handleAttach,
+                          onPasteImage: _pasteImage,
                           onMic: _attachBusy ? null : _recordAndSendVoice,
                           onEmoji: _toggleEmojiPanel,
                           emojiOpen: _showEmojiPanel,
@@ -1632,15 +1941,22 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                         // visible while the user picks and sends.
                         if (_showEmojiPanel)
                           EmojiPickerPanel(
+                            key: ValueKey(_emojiStartsOnStickers),
+                            startOnStickers: _emojiStartsOnStickers,
+                            recentStore: ref.read(recentEmojiStoreProvider),
                             controller: _composer,
+                            keyboardInset:
+                                MediaQuery.viewInsetsOf(context).bottom,
+                            onKeyboard: _toggleEmojiPanel,
                             onClose: () =>
                                 setState(() => _showEmojiPanel = false),
                             onGifSelected: (gif) {
                               setState(() => _showEmojiPanel = false);
                               _sendGif(gif);
                             },
+                            // Sticker picks keep the panel open so several
+                            // can be sent in a row.
                             onStickerSelected: (sticker) {
-                              setState(() => _showEmojiPanel = false);
                               _sendSticker(sticker);
                             },
                           ),

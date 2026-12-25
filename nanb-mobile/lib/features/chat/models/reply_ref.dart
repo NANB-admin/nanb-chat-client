@@ -11,16 +11,47 @@ class ReplyRef {
     required this.envelopeId,
     required this.sender,
     required this.preview,
+    this.cid,
   });
 
   final String envelopeId;
   final String sender;
   final String preview;
 
+  /// The quoted message's stable `clientMsgId` (the sender's outbox id, which
+  /// both parties and all of their devices store). [envelopeId] is only the
+  /// REPLIER's per-device row id, so the other party (or the replier's other
+  /// devices) can't find the original by it — they match on this instead.
+  final String? cid;
+
+  /// Composite stored in `replyToEnvelopeId` (no DB column added): the
+  /// envelope id, plus `#<cid>` when known. Ids never contain `#`.
+  String get storedId => cid == null ? envelopeId : '$envelopeId#$cid';
+
+  /// Rebuilds a ref from a stored [storedId] composite.
+  factory ReplyRef.fromStored(
+    String stored, {
+    required String sender,
+    required String preview,
+  }) {
+    final i = stored.indexOf('#');
+    return ReplyRef(
+      envelopeId: i < 0 ? stored : stored.substring(0, i),
+      cid: i < 0 || i == stored.length - 1 ? null : stored.substring(i + 1),
+      sender: sender,
+      preview: preview,
+    );
+  }
+
   /// The header line (including the trailing newline) to prepend to the body.
   String encodePrefix() =>
       '${jsonEncode({
-            '_reply': {'id': envelopeId, 'who': sender, 'preview': preview},
+            '_reply': {
+              'id': envelopeId,
+              'who': sender,
+              'preview': preview,
+              if (cid != null) 'cid': cid,
+            },
           })}\n';
 
   /// If [wireBody] begins with a `{"_reply":...}` header line, returns the
@@ -36,7 +67,12 @@ class ReplyRef {
       final id = r['id'], who = r['who'], preview = r['preview'];
       if (id is! String || who is! String || preview is! String) return null;
       return (
-        ReplyRef(envelopeId: id, sender: who, preview: preview),
+        ReplyRef(
+          envelopeId: id,
+          sender: who,
+          preview: preview,
+          cid: r['cid'] is String ? r['cid'] as String : null,
+        ),
         wireBody.substring(nl + 1),
       );
     } catch (_) {

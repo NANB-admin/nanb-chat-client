@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
@@ -11,8 +12,13 @@ import '../../core/models/api_error.dart';
 import '../chat/contact_link_payload.dart';
 import '../chat/widgets/avatar_image.dart';
 import '../onboarding/local_account_wipe.dart';
+import 'app_version_label.dart';
+import 'network_status_label.dart';
 
 /// Translated from `SettingsHubScreen` — identity card + grouped sections.
+/// The running build's version, read once per app run (lazy top-level).
+final Future<String> _versionLabel = AppVersionLabel().load();
+
 class SettingsHubScreen extends ConsumerWidget {
   const SettingsHubScreen({super.key});
 
@@ -26,6 +32,12 @@ class SettingsHubScreen extends ConsumerWidget {
         .conversations
         .where((c) => c.blocked)
         .length;
+    final networkStatus = networkStatusLabel(
+      state: ref.watch(conversationsProvider).connectionState,
+      torAvailable: kBuiltInTorEnabled,
+      torSelected: ref.watch(
+          appPreferencesProvider.select((n) => n.value.builtInTorEnabled)),
+    );
     return Scaffold(
       backgroundColor: t.bg,
       body: SafeArea(
@@ -107,7 +119,7 @@ class SettingsHubScreen extends ConsumerWidget {
                         t: t,
                         icon: Icons.public,
                         label: 'Network',
-                        sub: 'connected · clearnet',
+                        sub: networkStatus,
                         last: true,
                         onTap: () => context.push(Routes.settingsNetwork),
                       ),
@@ -124,13 +136,17 @@ class SettingsHubScreen extends ConsumerWidget {
                         right: 'System',
                         onTap: () => context.push(Routes.settingsAppearance),
                       ),
-                      _SettingsRow(
-                        t: t,
-                        icon: Icons.info_outline,
-                        label: 'About',
-                        sub: 'v0.2.0 · nanb-server v0.3',
-                        last: true,
-                        onTap: () => context.push(Routes.settingsAbout),
+                      FutureBuilder<String>(
+                        future: _versionLabel,
+                        builder: (context, snap) => _SettingsRow(
+                          t: t,
+                          icon: Icons.info_outline,
+                          label: 'About',
+                          // The real build, not a hard-coded "v0.2.0".
+                          sub: (snap.data ?? '').isEmpty ? null : snap.data,
+                          last: true,
+                          onTap: () => context.push(Routes.settingsAbout),
+                        ),
                       ),
                     ],
                   ),
@@ -138,7 +154,7 @@ class SettingsHubScreen extends ConsumerWidget {
                     padding: const EdgeInsets.fromLTRB(14, 20, 14, 0),
                     child: Text.rich(
                       TextSpan(
-                        style: monoStyle(
+                        style: interStyle(
                           fontSize: 10,
                           color: t.textFaint,
                           letterSpacing: 0.4,
@@ -402,7 +418,7 @@ class _SettingsTopBar extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             'SETTINGS',
-            style: monoStyle(
+            style: interStyle(
               fontSize: 11,
               color: t.textMuted,
               letterSpacing: 2,
@@ -500,12 +516,12 @@ class _IdentityCard extends ConsumerWidget {
                               fontSize: 15,
                               fontWeight: FontWeight.w500,
                               color: t.text)
-                          : monoStyle(fontSize: 14, color: t.text),
+                          : interStyle(fontSize: 14, color: t.text),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       secondary,
-                      style: monoStyle(
+                      style: interStyle(
                         fontSize: 10,
                         color: t.textMuted,
                         letterSpacing: 0.3,
@@ -552,7 +568,7 @@ class _IdentityCard extends ConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(username, style: monoStyle(fontSize: 14, color: t.text)),
+            Text(username, style: interStyle(fontSize: 14, color: t.text)),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(12),
@@ -570,7 +586,7 @@ class _IdentityCard extends ConsumerWidget {
             const SizedBox(height: 14),
             Text(
               'IDENTITY KEY',
-              style: monoStyle(
+              style: interStyle(
                 fontSize: 10,
                 color: t.textFaint,
                 letterSpacing: 0.4,
@@ -607,7 +623,7 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 20, 14, 8),
       child: Text(
         label.toUpperCase(),
-        style: monoStyle(
+        style: interStyle(
           fontSize: 10,
           color: t.textFaint,
           letterSpacing: 1,
@@ -701,7 +717,7 @@ class _SettingsRow extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       sub!,
-                      style: monoStyle(
+                      style: interStyle(
                         fontSize: 10,
                         color: t.textMuted,
                         letterSpacing: 0.3,
@@ -714,7 +730,7 @@ class _SettingsRow extends StatelessWidget {
             if (right != null) ...[
               Text(
                 right!,
-                style: monoStyle(
+                style: interStyle(
                   fontSize: 11,
                   color: t.textMuted,
                   letterSpacing: 0.3,

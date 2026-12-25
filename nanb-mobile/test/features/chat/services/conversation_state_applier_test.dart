@@ -33,12 +33,14 @@ class _Harness {
             messages: [for (final x in c.messages) if (x != m) x]);
         this.host.db.rows.removeWhere((r) => r.envelopeId == m.envelopeId);
       },
+      onConversationRead: readConversations.add,
     );
   }
 
   final StateFakeHost host;
   final storage = SecureStorageInMemory();
   final deleted = <String>[];
+  final readConversations = <String>[];
   late final ConversationSettingsService settings;
   late final ConversationStateStore store;
   late final ConversationStateApplier applier;
@@ -256,6 +258,38 @@ void main() {
       await h.apply({ConversationStateField.readUpToMs: _num(20)});
 
       expect(h.host.convo!.unreadCount, 0);
+    });
+
+    test('reports the conversation as read when nothing newer is unread',
+        () async {
+      final h = _Harness(
+          host: StateFakeHost(stateConvo(
+              messages: [stateMsg('a', 10), stateMsg('b', 20)], unread: 2)));
+
+      await h.apply({ConversationStateField.readUpToMs: _num(20)});
+
+      expect(h.readConversations, [stateConvoId]);
+    });
+
+    test('does not report the conversation as read while newer messages remain',
+        () async {
+      final h = _Harness(
+          host: StateFakeHost(stateConvo(
+              messages: [stateMsg('a', 10), stateMsg('c', 30)], unread: 2)));
+
+      await h.apply({ConversationStateField.readUpToMs: _num(10)});
+
+      expect(h.readConversations, isEmpty);
+    });
+
+    test('reports read even when the unread count was already zero', () async {
+      final h = _Harness(
+          host: StateFakeHost(
+              stateConvo(messages: [stateMsg('a', 10)], unread: 0)));
+
+      await h.apply({ConversationStateField.readUpToMs: _num(10)});
+
+      expect(h.readConversations, [stateConvoId]);
     });
 
     test('keeps unread for messages newer than the position', () async {

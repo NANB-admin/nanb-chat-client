@@ -5,7 +5,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import '../../core/models/api_error.dart';
 import '../chat/models/message_kind.dart';
 import '../chat/widgets/avatar_image.dart';
@@ -164,14 +164,15 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                             ),
                             padding: const EdgeInsets.all(6),
                             child: _avatarBusy
-                                ? const SizedBox(
+                                ? SizedBox(
                                     width: 14,
                                     height: 14,
                                     child: CircularProgressIndicator(
-                                        strokeWidth: 2, color: Colors.white),
+                                        strokeWidth: 2,
+                                        color: t.accentOn),
                                   )
-                                : const Icon(Icons.camera_alt,
-                                    size: 14, color: Colors.white),
+                                : Icon(Icons.camera_alt,
+                                    size: 14, color: t.accentOn),
                           ),
                         ],
                       ),
@@ -196,7 +197,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         decoration: InputDecoration(
                           hintText: 'Your name (optional)',
                           border: InputBorder.none,
-                          counterStyle: monoStyle(fontSize: 10, color: t.textFaint),
+                          counterStyle: interStyle(fontSize: 10, color: t.textFaint),
                         ),
                       ),
                     ),

@@ -352,6 +352,9 @@ abstract class ApiClient {
     // reuse behaviour (older server / caller).
     List<int> devicePubKey = const [],
     List<int> x25519PubKey = const [],
+    // True → mint the new device but leave the account's other devices active
+    // (they can then send this one the chat history). False → revoke them.
+    bool keepOtherDevices = false,
   });
 
   Future<SubmitMessageResult> submitMessage(SubmitMessagePayload payload);

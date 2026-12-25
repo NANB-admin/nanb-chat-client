@@ -14,6 +14,15 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
   /// Per send: the directed device (if any) and whether it fanned out.
   final List<(String?, bool)> targets = [];
 
+  /// Self-synced (own-devices) signals and the push kind each rode.
+  final List<(CallSignal, String)> selfSent = [];
+
+  @override
+  Future<void> sendSelfControl(String conversationId, String body,
+      {String pushKind = 'silent'}) async {
+    selfSent.add((CallSignal.tryDecode(body)!, pushKind));
+  }
+
   @override
   Future<void> sendCallSignal(String conversationId, CallSignal signal,
       {String? pushKind, String? toDeviceId, bool allPeerDevices = false}) async {
@@ -59,7 +68,7 @@ void main() {
     expect(kind, isNull, reason: 'only the invite carries a call push hint');
   });
 
-  test('sendInvite carries the call push hint; cancel does not', () async {
+  test('sendInvite carries the call push hint; cancel wakes a ringing device', () async {
     await transport.sendInvite(
       toAccountId: 'peer-acc',
       signal: CallSignal.invite(
@@ -76,9 +85,29 @@ void main() {
     expect(notifier.sent.every((e) => e.$1 == oneToOne()), isTrue);
     expect(notifier.sent.map((e) => e.$2.type),
         [CallSignalType.invite, CallSignalType.cancel]);
-    // The ring rides a 'call' push; the cancel doesn't.
+    // The ring rides a 'call' push; the cancel rides 'call_cancel' so a closed
+    // or backgrounded device wakes to dismiss the ring it is still showing.
     expect(notifier.sent[0].$3, 'call');
-    expect(notifier.sent[1].$3, isNull);
+    expect(notifier.sent[1].$3, 'call_cancel');
+  });
+
+  test('a cancel to one device also wakes it', () async {
+    await transport.sendToDevice(
+      toAccountId: 'peer-acc',
+      toDeviceId: 'peer-dev',
+      signal: CallSignal.cancel('c1', exceptDeviceId: 'winner'),
+    );
+    expect(notifier.sent.single.$3, 'call_cancel');
+  });
+
+  test('a cancel to our own devices wakes them (answered elsewhere)', () async {
+    await transport.sendToOwnDevices(
+      peerAccountId: 'peer-acc',
+      signal: CallSignal.cancel('c1', exceptDeviceId: 'my-dev'),
+    );
+    final (sig, kind) = notifier.selfSent.single;
+    expect(sig.type, CallSignalType.cancel);
+    expect(kind, 'call_cancel');
   });
 
   test('the invite rings every peer device', () async {

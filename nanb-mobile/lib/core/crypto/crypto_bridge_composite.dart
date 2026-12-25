@@ -1,4 +1,7 @@
-﻿import 'add_member_result.dart';
+﻿import 'dart:typed_data';
+
+import 'add_member_result.dart';
+import 'batch_seal_opener.dart';
 import 'conversation_crypto_state.dart';
 import 'crypto_bridge.dart';
 import 'crypto_bridge_native.dart';
@@ -24,7 +27,11 @@ import 'unidentified_access.dart';
 ///   - wipe() calls identity.wipe() AND mls.mlsWipe() (per spec §8.4
 ///     account-deletion semantics: both stores must be cleared).
 class CryptoBridgeComposite
-    implements CryptoBridge, SealOpener, UnidentifiedAccessProvider {
+    implements
+        CryptoBridge,
+        SealOpener,
+        BatchSealOpener,
+        UnidentifiedAccessProvider {
   CryptoBridgeComposite({required this.identity, required this.mls});
 
   final CryptoBridge identity;
@@ -35,6 +42,17 @@ class CryptoBridgeComposite
   @override
   Future<List<int>> openSealed(List<int> sealed) =>
       (identity as SealOpener).openSealed(sealed);
+
+  /// Batch variant of [openSealed]; an identity bridge without it yields all
+  /// nulls, which sends every entry down the one-by-one path.
+  @override
+  Future<List<Uint8List?>> openSealedBatch(List<List<int>> sealed) {
+    final id = identity;
+    if (id is BatchSealOpener) {
+      return (id as BatchSealOpener).openSealedBatch(sealed);
+    }
+    return Future.value(List<Uint8List?>.filled(sealed.length, null));
+  }
 
   /// Sealed-sender Phase 2: the UAK derives from the X25519 identity in the
   /// identity (Dart) bridge — delegate there.

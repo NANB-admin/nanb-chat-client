@@ -146,6 +146,32 @@ void main() {
       expect(find.text('Locked'), findsOneWidget);
     });
 
+    testWidgets('hides the covered content from accessibility while locked',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpGate(
+        tester,
+        biometricEnabled: true,
+        service: _FakeLockService(authResult: false),
+        controller: AppLockController(),
+      );
+      expect(find.bySemanticsLabel('SECRET'), findsNothing);
+      handle.dispose();
+    });
+
+    testWidgets('exposes the content to accessibility when not locked',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpGate(
+        tester,
+        biometricEnabled: false,
+        service: _FakeLockService(),
+        controller: AppLockController(),
+      );
+      expect(find.bySemanticsLabel('SECRET'), findsOneWidget);
+      handle.dispose();
+    });
+
     testWidgets('successful auth removes the lock', (tester) async {
       final service = _FakeLockService(authResult: true);
       await _pumpGate(

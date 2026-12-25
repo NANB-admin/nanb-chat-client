@@ -29,6 +29,7 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
 
   final List<_MuteCall> muteCalls = [];
   final List<String> clearCalls = [];
+  final List<String> verifiedCalls = [];
 
   @override
   Conversation? byId(String id) => id == _convo.id ? _convo : null;
@@ -48,6 +49,11 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
   }
 
   @override
+  Future<void> setVerified(String conversationId, bool verified) async {
+    verifiedCalls.add(conversationId);
+  }
+
+  @override
   Future<void> clearMessages(String conversationId) async {
     clearCalls.add(conversationId);
   }
@@ -57,6 +63,9 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
 }
 
 class _FakeCrypto implements CryptoBridge {
+  _FakeCrypto({this.identity});
+  final IdentityHandle? identity;
+
   @override
   Future<Set<String>> groupMemberDeviceIds(String groupId) async => const {};
 
@@ -64,7 +73,7 @@ class _FakeCrypto implements CryptoBridge {
   Future<bool> consumeMlsStoreReset() async => false;
 
   @override
-  Future<IdentityHandle?> currentIdentity() async => null;
+  Future<IdentityHandle?> currentIdentity() async => identity;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -91,6 +100,7 @@ Conversation _convo({
   bool muted = false,
   int disappearingTtl = -1,
   bool blocked = false,
+  bool verified = true,
 }) =>
     Conversation(
       id: _convoId,
@@ -101,7 +111,7 @@ Conversation _convo({
       peerX25519PubKey: const [4, 5, 6],
       messages: const [],
       unreadCount: 0,
-      verified: true,
+      verified: verified,
       muted: muted,
       disappearingTtl: disappearingTtl,
       blocked: blocked,
@@ -116,10 +126,12 @@ const _descriptor = MediaDescriptor(
   mimeType: 'image/jpeg',
 );
 
-Widget _harness(_FakeNotifier fake) => ProviderScope(
+Widget _harness(_FakeNotifier fake, {IdentityHandle? identity}) =>
+    ProviderScope(
       overrides: [
         conversationsProvider.overrideWith((ref) => fake),
-        cryptoBridgeProvider.overrideWithValue(_FakeCrypto()),
+        cryptoBridgeProvider
+            .overrideWithValue(_FakeCrypto(identity: identity)),
         avatarLoaderProvider.overrideWithValue(AvatarLoader(_FakeMediaPipeline())),
       ],
       child: MaterialApp(
@@ -164,13 +176,56 @@ void main() {
     // no explanation).
     final fake = _FakeNotifier(_convo(), avatar: null);
     await tester.pumpWidget(_harness(fake));
-    await tester.pump(); // let _loadSafetyNumber's microtask resolve + rebuild
+    await tester.pump();
+    await tester.tap(find.text('Verify identity'));
+    await tester.pumpAndSettle();
 
     expect(find.textContaining('Not available yet'), findsOneWidget);
     final copyBtn = tester.widget<OutlinedButton>(
         find.widgetWithText(OutlinedButton, 'Copy'));
     expect(copyBtn.onPressed, isNull,
         reason: 'Copy is disabled when there is no number to copy');
+  });
+
+  testWidgets('the profile body no longer shows the safety number',
+      (tester) async {
+    _useTallSurface(tester);
+    await tester.pumpWidget(_harness(_FakeNotifier(_convo())));
+    await tester.pump();
+
+    expect(find.text('Copy'), findsNothing);
+  });
+
+  testWidgets('Done closes the verify identity sheet', (tester) async {
+    _useTallSurface(tester);
+    await tester.pumpWidget(_harness(_FakeNotifier(_convo())));
+    await tester.pump();
+    await tester.tap(find.text('Verify identity'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Copy'), findsNothing);
+  });
+
+  testWidgets('Mark as verified marks the conversation', (tester) async {
+    _useTallSurface(tester);
+    final fake = _FakeNotifier(_convo(verified: false));
+    await tester.pumpWidget(_harness(fake,
+        identity: const IdentityHandle(
+            id: 'me', publicKey: [9, 9, 9], x25519PublicKey: [8, 8, 8])));
+    await tester.pump();
+    await tester.tap(find.text('Verify identity'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Mark as verified'));
+    await tester.pumpAndSettle();
+
+    expect(fake.verifiedCalls, [_convoId]);
   });
 
   testWidgets('disappearing row shows "Default" when not overridden',

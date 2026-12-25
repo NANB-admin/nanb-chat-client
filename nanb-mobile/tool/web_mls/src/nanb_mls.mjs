@@ -257,11 +257,20 @@ const impl = {
         newEpoch = null; // same as native: epoch null, selfRemoved stays isActive-derived
       }
     }
+    // Application messages that arrived BEFORE this Commit created their
+    // epoch: CoreCrypto rejected each of those with BufferedFutureMessage
+    // (-> mls_buffered_future), stored them, and returns their plaintext HERE
+    // once the Commit is processed. Mirror of the native "buffered" key.
+    const buffered = (d.bufferedMessages || []).map((b) => ({
+      plaintext: b.message ? new Uint8Array(b.message) : null,
+      senderClientId: b.senderClientId ? dec.decode(b.senderClientId.copyBytes()) : null,
+    }));
     return {
       plaintext: d.message ? new Uint8Array(d.message) : null,
       selfRemoved,
       newEpoch,
       senderClientId: d.senderClientId ? dec.decode(d.senderClientId.copyBytes()) : null,
+      buffered,
     };
   },
   async replaceGroup(localGroupId, foreignWelcome) {

@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import '../../../app/widgets/app_icon.dart';
 import '../voice/voice_player_controller.dart';
+import 'bubble_stamp.dart';
+import 'bubble_style.dart';
+import 'message_bubble.dart';
+import 'voice_waveform_painter.dart';
 
 /// Voice-note bubble. When `controller` is supplied, the play icon, waveform
 /// progress, and duration label rebind to the controller's state on each
@@ -21,7 +25,11 @@ class MessageBubbleVoice extends StatelessWidget {
     this.onPlayPause,
     this.onSeek,
     this.waveformSamples,
+    this.status,
   });
+
+  /// Delivery state of my own note, ticked beside its time.
+  final BubbleStatus? status;
 
   final String time;
   final bool mine;
@@ -64,46 +72,42 @@ class MessageBubbleVoice extends StatelessWidget {
   Widget _build(BuildContext context, double prog, String durLabel, bool playing) {
     final t = DesignTokens.of(context);
     final bg = mine ? t.bubbleOut : t.bubbleIn;
-    final fg = mine ? t.bubbleOutText : t.text;
+    final muted = mine ? t.bubbleOutMuted : t.textMuted;
+    final maxWidth = BubbleStyle.maxWidth(context);
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 3),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.72,
-        ),
+        padding: BubbleStyle.padding,
+        width: maxWidth < 240 ? maxWidth : 240,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BubbleStyle.radius(mine: mine),
           border: Border.all(color: mine ? Colors.transparent : t.bubbleInBorder),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Row(
           children: [
-            Row(
-              children: [
-                GestureDetector(
-                  onTap: onPlayPause,
-                  child: Container(
-                    width: 28,
-                    height: 28,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: t.accent,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      playing ? Icons.pause : Icons.play_arrow,
-                      color: t.accentOn,
-                      size: 16,
-                    ),
-                  ),
+            GestureDetector(
+              onTap: onPlayPause,
+              child: Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: t.accent,
+                  shape: BoxShape.circle,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: SizedBox(
+                child: playing
+                    ? Icon(Icons.pause, color: t.accentOn, size: 18)
+                    : AppIcon('play', color: t.accentOn, size: 16),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
                     height: 24,
                     child: LayoutBuilder(
                       builder: (ctx, constraints) {
@@ -122,9 +126,9 @@ class MessageBubbleVoice extends StatelessWidget {
                               seekAt(d.localPosition.dx),
                           child: CustomPaint(
                             size: Size(w, 24),
-                            painter: _WaveformPainter(
+                            painter: VoiceWaveformPainter(
                               played: t.accent,
-                              unplayed: fg.withValues(alpha: 0.35),
+                              unplayed: t.waveformIdle,
                               progress: prog.clamp(0.0, 1.0),
                               samples: waveformSamples,
                             ),
@@ -133,111 +137,27 @@ class MessageBubbleVoice extends StatelessWidget {
                       },
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  durLabel,
-                  style: monoStyle(
-                    fontSize: 11,
-                    color: fg,
-                    letterSpacing: 0.3,
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        durLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 14 / 11,
+                          color: muted,
+                        ),
+                      ),
+                      BubbleStamp(time: time, mine: mine, status: status),
+                    ],
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              time,
-              style: monoStyle(
-                fontSize: 9.5,
-                color: fg.withValues(alpha: 0.7),
-                letterSpacing: 0.3,
+                ],
               ),
             ),
           ],
         ),
       ),
     );
-  }
-}
-
-class _WaveformPainter extends CustomPainter {
-  _WaveformPainter({
-    required this.played,
-    required this.unplayed,
-    required this.progress,
-    this.samples,
-  });
-
-  final Color played;
-  final Color unplayed;
-  final double progress;
-
-  /// Per-recording amplitudes (0..255). When null or empty, [_fallbackHeights]
-  /// renders a decorative waveform that matches the original design.
-  final List<int>? samples;
-
-  static const _fallbackHeights = <double>[
-    0.30, 0.55, 0.40, 0.75, 0.62, 0.88, 0.50, 0.95, 0.60, 0.78,
-    0.42, 0.85, 0.55, 0.90, 0.70, 0.45, 0.82, 0.58, 0.92, 0.40,
-    0.65, 0.78, 0.48, 0.85, 0.58, 0.72, 0.40, 0.55,
-  ];
-
-  /// Resolved bar heights (0..1) — either normalized sample bytes or the
-  /// fallback decorative pattern.
-  List<double> get _heights {
-    final s = samples;
-    if (s == null || s.isEmpty) return _fallbackHeights;
-    // Captured silence reads as ~0 — clamp the minimum so every bar is at
-    // least visible, otherwise quiet recordings look like an empty bubble.
-    const minBar = 0.12;
-    return s
-        .map((b) => (b / 255.0).clamp(0.0, 1.0))
-        .map((v) => v < minBar ? minBar : v)
-        .toList(growable: false);
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final heights = _heights;
-    final barCount = heights.length;
-    if (barCount == 0) return;
-    final barWidth = size.width / (barCount * 1.6);
-    final spacing = barCount > 1
-        ? (size.width - barWidth * barCount) / (barCount - 1)
-        : 0.0;
-    final centerY = size.height / 2;
-    final progressBarIndex = (progress * barCount).floor();
-
-    for (var i = 0; i < barCount; i++) {
-      final h = heights[i] * size.height;
-      final x = i * (barWidth + spacing);
-      final paint = Paint()
-        ..color = i < progressBarIndex ? played : unplayed
-        ..strokeWidth = barWidth
-        ..strokeCap = StrokeCap.round;
-      canvas.drawLine(
-        Offset(x + barWidth / 2, centerY - h / 2),
-        Offset(x + barWidth / 2, centerY + h / 2),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_WaveformPainter oldDelegate) =>
-      oldDelegate.played != played ||
-      oldDelegate.unplayed != unplayed ||
-      oldDelegate.progress != progress ||
-      !_listEq(oldDelegate.samples, samples);
-
-  static bool _listEq(List<int>? a, List<int>? b) {
-    if (identical(a, b)) return true;
-    if (a == null || b == null) return false;
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
   }
 }

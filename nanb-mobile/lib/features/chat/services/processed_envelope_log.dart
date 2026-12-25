@@ -23,11 +23,19 @@ class ProcessedEnvelopeLog {
   ProcessedEnvelopeLog({
     required SecureStorage storage,
     int maxEntries = _defaultMaxEntries,
+    Duration writeDelay = Duration.zero,
+    Future<void> Function()? durable,
   })  : _storage = storage,
+        _durable = durable,
+        _writeDelay = writeDelay,
         _maxEntries = maxEntries;
 
   final SecureStorage _storage;
   final int _maxEntries;
+
+  /// Completes once the messages decrypted so far are on disk. An id must not
+  /// outlive its message: a redelivery is dropped on sight of it.
+  final Future<void> Function()? _durable;
 
   static const String storageKey = 'receive.processed_envelopes';
 
@@ -40,6 +48,35 @@ class ProcessedEnvelopeLog {
   Future<void>? _loading;
   Future<void>? _pendingWrite;
   bool _dirty = false;
+
+  /// Wait before persisting after a change. Zero (the default) writes at once.
+  ///
+  /// Every receive records an id, and each write re-encrypts and stores the whole
+  /// window through the keystore on a single serial native thread: a catch-up of
+  /// N messages queued N of them back to back, and every other secure-storage
+  /// call made meanwhile waited behind them. A short delay folds a burst into
+  /// one write. The in-memory set is always current, so only a crash inside the
+  /// window loses entries.
+  final Duration _writeDelay;
+  Timer? _writeTimer;
+
+  /// Persists any pending change now.
+  Future<void> flush() async {
+    _writeTimer?.cancel();
+    _writeTimer = null;
+    if (_dirty) await _flush();
+  }
+
+  void _scheduleWrite() {
+    if (_writeDelay == Duration.zero) {
+      unawaited(_flush());
+      return;
+    }
+    _writeTimer ??= Timer(_writeDelay, () {
+      _writeTimer = null;
+      unawaited(_flush());
+    });
+  }
 
   /// Whether [envelopeId] was already decrypted by this device.
   Future<bool> contains(String envelopeId) async {
@@ -59,7 +96,7 @@ class ProcessedEnvelopeLog {
       _ids.remove(_ids.keys.first);
     }
     _dirty = true;
-    unawaited(_flush());
+    _scheduleWrite();
   }
 
   Future<void> _ensureLoaded() => _loading ??= _load();
@@ -93,8 +130,11 @@ class ProcessedEnvelopeLog {
 
   Future<void> _write() async {
     _dirty = false;
+    // Taken before the wait: ids added during it have not been waited for.
+    final ids = jsonEncode(_ids.keys.toList());
     try {
-      await _storage.putString(storageKey, jsonEncode(_ids.keys.toList()));
+      await _durable?.call();
+      await _storage.putString(storageKey, ids);
     } catch (_) {/* best-effort; the next add retries it */}
   }
 }

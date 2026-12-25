@@ -40,7 +40,10 @@ import '../core/push/voip_push_token_provider.dart';
 import '../core/secure_storage/secure_storage.dart';
 import '../core/secure_storage/secure_storage_factory.dart';
 import '../core/network/ws_reconnect_supervisor.dart';
+import '../features/chat/services/history_expectation_store.dart';
+import '../features/chat/models/conversation_kind.dart';
 import '../features/calls/call_controller.dart';
+import 'group_call_provider.dart';
 import '../features/calls/call_id.dart';
 import '../features/calls/caller_name_resolver.dart';
 import '../features/calls/callkit_bridge.dart';
@@ -55,10 +58,14 @@ import '../features/chat/conversations_notifier.dart';
 import '../features/chat/avatar_loader.dart';
 import '../features/chat/media_pipeline.dart';
 import '../features/chat/pending_upload_staging.dart';
+import '../features/chat/services/composer_draft_store.dart';
+import '../features/chat/services/incoming_chime.dart';
 import '../features/chat/services/temp_media_store.dart';
+import '../features/chat/sticker_providers.dart';
 import '../features/chat/video/video_thumbnail_generator.dart';
 import '../features/chat/video/video_thumbnail_loader.dart';
 import '../features/onboarding/device_link_notifier.dart';
+import '../features/onboarding/kept_session_matcher.dart';
 import '../features/onboarding/login_notifier.dart';
 import '../features/onboarding/recovery_phrase_storage.dart';
 import '../features/onboarding/restore_notifier.dart';
@@ -322,7 +329,14 @@ final pushTokenProviderProvider = Provider<PushTokenProvider>((ref) {
   // Respect the FCM privacy pref: when push is off, never touch FCM — return a
   // stub that yields no token so the registrar no-ops. (main() also skips
   // Firebase init entirely in that case, so the device never contacts Google.)
-  if (!ref.watch(appPreferencesProvider).value.pushOverFcmEnabled) {
+  // `select`: only a change to THIS flag rebuilds the provider. Watching the
+  // whole prefs notifier rebuilt it (a fresh object, so `!=`) on ANY setting
+  // toggle, cascading through the registrar into conversationsProvider and
+  // tearing down the chat engine.
+  final pushOverFcm = ref.watch(
+    appPreferencesProvider.select((n) => n.value.pushOverFcmEnabled),
+  );
+  if (!pushOverFcm) {
     return PushTokenProviderStub();
   }
   try {
@@ -347,7 +361,6 @@ final pushEnableServiceProvider = Provider<PushEnableService>((ref) {
   final prefs = ref.watch(appPreferencesProvider);
   final messaging = ref.watch(firebaseMessagingFacadeProvider);
   return PushEnableService(
-    setAppNotificationsEnabled: prefs.setNotificationsEnabled,
     setPushOverFcmEnabled: prefs.setPushOverFcmEnabled,
     activateFcm: fcmRuntimeActivator,
     requestPermission: messaging.requestPermission,
@@ -388,6 +401,8 @@ final voipPushTokenRegistrarProvider = Provider<PushTokenRegistrar>((ref) {
 /// Local-notifications plugin wrapper for the main isolate. The background
 /// isolate (`main.dart`) constructs its own instance directly. This provider
 /// is the one the UI subscribes to for tap routing.
+final incomingChimeProvider = Provider<IncomingChime>((_) => AudioIncomingChime());
+
 final localNotificationsProvider = Provider<LocalNotifications>((_) {
   return LocalNotificationsImpl();
 });
@@ -399,7 +414,12 @@ final localNotificationsProvider = Provider<LocalNotifications>((_) {
 final notificationPermissionGateProvider = Provider<NotificationPermissionGate>(
   (ref) {
     NotificationPermissionSeam seam;
-    if (!ref.watch(appPreferencesProvider).value.pushOverFcmEnabled) {
+    // `select`: see [pushTokenProviderProvider] — avoid rebuilding the chat
+    // engine on unrelated setting changes.
+    final pushOverFcm = ref.watch(
+      appPreferencesProvider.select((n) => n.value.pushOverFcmEnabled),
+    );
+    if (!pushOverFcm) {
       // Push disabled → don't prompt for / touch FCM permissions at all.
       seam = NotificationPermissionSeamStub();
     } else {
@@ -474,6 +494,11 @@ final wsReconnectSupervisorProvider = Provider<WsReconnectSupervisor>((ref) {
       if (!ref.read(appPreferencesProvider).value.builtInTorEnabled) return;
       await ref.read(torControllerProvider).reconnectAfterResume();
     },
+    // A skipped probe fires onResumeTransportUnconfirmed above, which with
+    // built-in Tor is a full re-bootstrap (several seconds): never skip then.
+    resumeProbeSkipAllowed: () =>
+        !kBuiltInTorEnabled ||
+        !ref.read(appPreferencesProvider).value.builtInTorEnabled,
   );
   ref.onDispose(supervisor.dispose);
   return supervisor;
@@ -483,12 +508,22 @@ final recoveryPhraseStorageProvider = Provider<RecoveryPhraseStorage>((ref) {
   return RecoveryPhraseStorage(ref.watch(secureStorageProvider));
 });
 
+final keptSessionMatcherProvider = Provider<KeptSessionMatcher>((ref) {
+  return KeptSessionMatcher(
+    sessions: ref.watch(sessionRepositoryProvider),
+    phraseStorage: ref.watch(recoveryPhraseStorageProvider),
+  );
+});
+
 final restoreNotifierProvider = Provider<RestoreNotifier>((ref) {
   return RestoreNotifier(
     apiClient: ref.watch(apiClientProvider),
     crypto: ref.watch(cryptoBridgeProvider),
     sessions: ref.watch(sessionRepositoryProvider),
     phraseStorage: ref.watch(recoveryPhraseStorageProvider),
+    historyExpectation: HistoryExpectationStore(
+      ref.watch(secureStorageProvider),
+    ),
   );
 });
 
@@ -497,6 +532,9 @@ final deviceLinkNotifierProvider = Provider<DeviceLinkNotifier>((ref) {
     apiClient: ref.watch(apiClientProvider),
     crypto: ref.watch(cryptoBridgeProvider),
     sessions: ref.watch(sessionRepositoryProvider),
+    historyExpectation: HistoryExpectationStore(
+      ref.watch(secureStorageProvider),
+    ),
   );
 });
 
@@ -561,7 +599,7 @@ final videoThumbnailLoaderProvider = Provider<VideoThumbnailLoader>((_) {
 /// mid-upload doesn't force the user to re-pick — the boot recovery sweep
 /// decrypts and resumes from there.
 final pendingUploadStagingProvider = Provider<PendingUploadStaging>((_) {
-  return PendingUploadStagingImpl();
+  return pendingUploadStagingFor(isWeb: kIsWeb);
 });
 
 /// Owns the decrypted-media temp files the OS/decoders require on disk (viewed
@@ -569,6 +607,11 @@ final pendingUploadStagingProvider = Provider<PendingUploadStaging>((_) {
 /// and on sign-out rather than lingering as plaintext in the temp dir.
 final tempMediaStoreProvider = Provider<TempMediaStore>((_) {
   return TempMediaStoreImpl();
+});
+
+/// Unsent message text per chat, kept until the app closes.
+final composerDraftStoreProvider = Provider<ComposerDraftStore>((_) {
+  return ComposerDraftStore();
 });
 
 final conversationsProvider = ChangeNotifierProvider<ConversationsNotifier>((
@@ -589,6 +632,7 @@ final conversationsProvider = ChangeNotifierProvider<ConversationsNotifier>((
     videoThumbnailLoader: ref.watch(videoThumbnailLoaderProvider),
     pendingUploadStaging: ref.watch(pendingUploadStagingProvider),
     tempMediaStore: ref.watch(tempMediaStoreProvider),
+    stickerStore: ref.watch(userStickerStoreProvider),
     // Content envelopes expire server-side on the user's retention
     // schedule — read at send time so pref changes apply immediately.
     ttlProvider: () =>
@@ -605,6 +649,9 @@ final conversationsProvider = ChangeNotifierProvider<ConversationsNotifier>((
     // Read at read-time so toggling the Privacy setting applies immediately.
     readReceiptsEnabledProvider: () =>
         ref.read(appPreferencesProvider).value.sendReadReceipts,
+    // Same read-at-use pattern: the toggle applies to the very next keystroke.
+    typingIndicatorsEnabledProvider: () =>
+        ref.read(appPreferencesProvider).value.sendTypingIndicators,
     // Link-preview cards are built on THIS device, over Tor only (unless the
     // user opted into direct fetches) — see LinkPreviewRoute. Read at send time
     // so a settings change or Tor coming up applies immediately.
@@ -633,6 +680,8 @@ final conversationsProvider = ChangeNotifierProvider<ConversationsNotifier>((
     // Lets the main isolate raise a notification for a message that arrived
     // over the live socket while backgrounded (FCM only fires when offline).
     localNotifications: ref.watch(localNotificationsProvider),
+    // The browser has no OS notification sound, so the web client chimes itself.
+    incomingChime: kIsWeb ? ref.watch(incomingChimeProvider) : null,
   );
   notifier.sealedSenderEnabled = kSealedSenderEnabled;
   notifier.unidentifiedAccessEnabled = kUnidentifiedAccessEnabled;
@@ -716,6 +765,7 @@ final ChangeNotifierProvider<CallController> callControllerProvider =
       return selfDeviceId;
     },
     generateCallId: newCallId,
+    otherCallBusy: () => ref.read(groupCallControllerProvider).isBusy,
     // On every call end, drop a local-only call-log line into the thread.
     onCallEnded: (ended) {
       // Clear any incoming-call (ring) notification for this thread — the call
@@ -732,6 +782,12 @@ final ChangeNotifierProvider<CallController> callControllerProvider =
       // stale cached TURN credential; make the re-dial fetch a fresh one.
       if (shouldDropTurnCredentials(ended)) {
         unawaited(turnCredentialsCache.clear());
+      }
+      // Answered on another of this account's devices: that device logs the
+      // call; this one must not record a phantom missed call.
+      if (ended.connectedAt == null &&
+          ended.endReason == CallEndReason.answeredElsewhere) {
+        return;
       }
       final outgoing = ended.direction == CallDirection.outgoing;
       final String outcome;
@@ -751,6 +807,7 @@ final ChangeNotifierProvider<CallController> callControllerProvider =
             outcome = 'missed';
           case CallEndReason.hangup:
           case CallEndReason.cancelled:
+          case CallEndReason.answeredElsewhere:
           case null:
             outcome = outgoing ? 'cancelled' : 'missed';
         }
@@ -781,6 +838,11 @@ final ChangeNotifierProvider<CallController> callControllerProvider =
     boundNotifier = n;
     n.onCallSignal = (conversationId, signal, senderDeviceId) {
       final convo = n.byId(conversationId);
+      // A group's signals belong to the group call state machine.
+      if (convo?.kind == ConversationKind.group) {
+        routeGroupCallSignal(ref, conversationId, signal, senderDeviceId);
+        return;
+      }
       unawaited(controller.handleSignal(
         signal,
         fromAccountId: convo?.peerAccountId ?? '',

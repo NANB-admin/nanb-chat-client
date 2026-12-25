@@ -7,34 +7,52 @@ import '../../calls/models/call_signal.dart';
 import '../media_pipeline.dart';
 import '../models/chat_message.dart';
 import '../models/client_msg_id_header.dart';
+import '../models/extension_header.dart';
+import 'unknown_control.dart';
 import '../models/conversation_kind.dart';
 import '../models/forward_marker.dart';
 import '../models/history_backfill.dart';
 import '../models/message_control.dart';
 import '../models/message_kind.dart';
+import '../models/pending_delivered_receipt.dart';
 import '../models/privacy_header.dart';
+import '../models/receive_phase.dart';
 import '../models/reply_ref.dart';
+import '../models/sticker_sync_payload.dart';
 import '../models/system_event.dart';
+import '../models/topic_control.dart';
+import 'topic_service.dart';
 import '../models/ttl_header.dart';
 import '../models/view_once_header.dart';
+import 'blocked_peer_gate.dart';
 import 'control_receiver.dart';
-import 'control_sender.dart';
+import 'deleted_message_log.dart';
+import 'delivered_receipt_batcher.dart';
+import 'incoming_chime.dart';
 import 'notifier_service_host.dart';
+import 'receive_phase_clock.dart';
 
 /// The common post-decrypt path every inbound envelope funnels through after
 /// its handler decrypts it: split the prefix headers (TTL → privacy → reply →
-/// forward), route control / call-signal / history-backfill / group-info
-/// payloads, else build the visible [ChatMessage], append it, bump unread,
+/// forward), route control / call-signal / history-backfill / sticker /
+/// group-info payloads, else build the visible [ChatMessage], append it, bump unread,
 /// ack the server, and fire a delivered receipt. ALWAYS invoked inside the
 /// conversation's decrypt lock, so it mutates live state directly (never
 /// re-takes the lock). Extracted from `ConversationsNotifier`.
 class MessageAppender {
   MessageAppender({
+    TopicService? topics,
+    DeletedMessageLog? deletedMessages,
     required NotifierServiceHost host,
     required ControlReceiver controlReceiver,
-    required ControlSender controlSender,
+    required DeliveredReceiptBatcher deliveredReceipts,
     required void Function(String, CallSignal, String)? Function()
-        callSignalHandler,
+        callSignalHandler,
+    Future<void> Function(String conversationId, String accountId)?
+        onMemberJoined,
+    Future<void> Function(
+            String conversationId, String senderDeviceId, String accountId)?
+        onMemberRemoved,
     required Future<void> Function(
             String convoId, String senderDeviceId, SystemEvent ev)
         applyGroupInfo,
@@ -43,11 +61,23 @@ class MessageAppender {
     String? Function()? activeConversationId,
     bool Function(String envelopeId)? isCatchupEnvelope,
     void Function(wire.Envelope env, String myDeviceId)? onRebuildRequested,
-  })  : _onRebuildRequested = onRebuildRequested,
+    IncomingChime? chime,
+    ReceivePhaseClock? phaseClock,
+    Future<void> Function(String conversationId, StickerSyncPayload payload,
+            String senderDeviceId, String myDeviceId)?
+        applyStickerSync,
+  })  : _deletedMessages = deletedMessages,
+        _phaseClock = phaseClock,
+        _applyStickerSync = applyStickerSync,
+        _topics = topics,
+        _onRebuildRequested = onRebuildRequested,
+        _chime = chime,
         _host = host,
         _controlReceiver = controlReceiver,
-        _controlSender = controlSender,
+        _deliveredReceipts = deliveredReceipts,
         _callSignalHandler = callSignalHandler,
+        _onMemberJoined = onMemberJoined,
+        _onMemberRemoved = onMemberRemoved,
         _applyGroupInfo = applyGroupInfo,
         _notifications = notifications,
         _appInForeground = appInForeground ?? (() => true),
@@ -57,16 +87,39 @@ class MessageAppender {
   /// A peer asked over ratchet for this 1:1's group to be rebuilt.
   final void Function(wire.Envelope env, String myDeviceId)? _onRebuildRequested;
 
+  final ReceivePhaseClock? _phaseClock;
+
+  /// Messages the user removed; a copy arriving again is not stored.
+  final DeletedMessageLog? _deletedMessages;
+
+  /// Hands over a sticker payload from another device; it does its own sender
+  /// check. Null when this build doesn't sync stickers.
+  final Future<void> Function(String, StickerSyncPayload, String, String)?
+      _applyStickerSync;
+
   final NotifierServiceHost _host;
+
+  /// Applies topic changes and places new messages. Null in tests that don't
+  /// exercise topics.
+  final TopicService? _topics;
   final ControlReceiver _controlReceiver;
-  final ControlSender _controlSender;
+  /// Coalesces the delivered receipts (one send per conversation per batch).
+  final DeliveredReceiptBatcher _deliveredReceipts;
   final void Function(String, CallSignal, String)? Function() _callSignalHandler;
   final Future<void> Function(String, String, SystemEvent) _applyGroupInfo;
+
+  /// Someone is a member (again): (conversation id, account id).
+  final Future<void> Function(String, String)? _onMemberJoined;
+
+  /// Someone says an account was removed: (conversation id, sender device id,
+  /// account id). The receiver decides whether the sender may say so.
+  final Future<void> Function(String, String, String)? _onMemberRemoved;
 
   /// Used to raise a local notification for an inbound message that arrived
   /// over the live socket while the app was backgrounded (see [append]). Null
   /// in tests that don't exercise notifications.
   final LocalNotifications? _notifications;
+  final IncomingChime? _chime;
 
   /// Whether the app is currently in the foreground. When false, an inbound
   /// message needs its own notification — the FCM background isolate only runs
@@ -110,7 +163,9 @@ class MessageAppender {
     // itself runs below, once we know this is a visible message.
     final cidSplit = ClientMsgIdHeader.split(rawWireBody);
     final String? clientMsgId = cidSplit?.$1.id;
-    final afterCid = cidSplit?.$2 ?? rawWireBody;
+    final extended = cidSplit?.$2 ?? rawWireBody;
+    final topicId = ExtensionHeader.topicOf(extended);
+    final afterCid = ExtensionHeader.strip(extended);
 
     // The disappearing TTL is sender-controlled: we expire our local copy at
     // serverTs + the SENDER's TTL, not the recipient's own setting.
@@ -132,6 +187,11 @@ class MessageAppender {
     final bool forwarded = fwdRemainder != null;
     final wireBody = fwdRemainder ?? afterReply;
 
+    final fromBlockedPeer = await BlockedPeerGate(_host).holdsBack(
+        conversationId: convoId,
+        senderDeviceId: env.senderDeviceId,
+        myDeviceId: myDeviceId);
+
     // Control payloads (unsend / receipts / reactions / …) ride inside the
     // encrypted body. They are never rendered — act on them and drop them.
     final control = MessageControl.tryDecode(wireBody);
@@ -143,8 +203,10 @@ class MessageAppender {
           env.envelopeType == wire.EnvelopeType.textLegacy) {
         _onRebuildRequested?.call(env, myDeviceId);
       }
-      await _controlReceiver.applyControl(
-          convoId, control, env.senderDeviceId, myDeviceId);
+      if (!fromBlockedPeer || !BlockedPeerGate.addsContent(control)) {
+        await _controlReceiver.applyControl(
+            convoId, control, env.senderDeviceId, myDeviceId);
+      }
       await _host.ack([env.envelopeId]);
       return;
     }
@@ -157,7 +219,7 @@ class MessageAppender {
     final callSignal = CallSignal.tryDecode(wireBody);
     if (callSignal != null) {
       final handler = _callSignalHandler();
-      if (handler != null) {
+      if (handler != null && !fromBlockedPeer) {
         unawaited(
             Future(() => handler(convoId, callSignal, env.senderDeviceId)));
       }
@@ -173,6 +235,35 @@ class MessageAppender {
       if (await _host.isMyDeviceWarm(env.senderDeviceId, myDeviceId)) {
         await _applyHistoryBackfill(backfill);
       }
+      await _host.ack([env.envelopeId]);
+      return;
+    }
+
+    // Stickers shared between this account's devices. Never rendered.
+    final stickerSync = StickerSyncPayload.tryDecode(wireBody);
+    if (stickerSync != null) {
+      await _applyStickerSync?.call(
+          convoId, stickerSync, env.senderDeviceId, myDeviceId);
+      await _host.ack([env.envelopeId]);
+      return;
+    }
+
+    // Topic changes and message moves. Never rendered.
+    final topicControl = TopicControl.tryDecode(wireBody);
+    if (topicControl != null) {
+      if (!fromBlockedPeer) {
+        await _topics?.applyInbound(
+            conversationId: convoId,
+            control: topicControl,
+            senderDeviceId: env.senderDeviceId,
+            myDeviceId: myDeviceId);
+      }
+      await _host.ack([env.envelopeId]);
+      return;
+    }
+
+    // A control from a newer app version: nothing to do, and never show it.
+    if (UnknownControl.matches(wireBody)) {
       await _host.ack([env.envelopeId]);
       return;
     }
@@ -201,6 +292,17 @@ class MessageAppender {
     int? mediaDurationMs;
     if (SystemEvent.tryDecode(wireBody) != null) {
       kind = MessageKind.system;
+      final joined = sysEv?.kind == SystemEventKind.memberJoined
+          ? sysEv?.accountId
+          : null;
+      if (joined != null) await _onMemberJoined?.call(convoId, joined);
+      final removedAccount = sysEv?.kind == SystemEventKind.memberRemoved
+          ? sysEv?.accountId
+          : null;
+      if (removedAccount != null) {
+        await _onMemberRemoved?.call(
+            convoId, env.senderDeviceId, removedAccount);
+      }
     } else if (MediaDescriptor.looksLikeDescriptor(wireBody)) {
       try {
         final newlineIdx = wireBody.indexOf('\n');
@@ -230,9 +332,21 @@ class MessageAppender {
     // and drop it, rather than rendering the message twice. Only visible
     // messages reach here; control/receipt/backfill payloads returned above and
     // are idempotent on their own.
+    // A copy of a message the user removed gets the same treatment, so the
+    // sender stops resending it.
+    final removed = await _deletedMessages?.contains(
+            envelopeId: env.envelopeId,
+            senderDeviceId: env.senderDeviceId,
+            clientMsgId: clientMsgId) ??
+        false;
+    if (removed && clientMsgId == null) {
+      await _host.ack([env.envelopeId]);
+      return;
+    }
     if (clientMsgId != null &&
-        await _host.db.hasMessageWithClientId(
-            convoId, env.senderDeviceId, clientMsgId)) {
+        (removed ||
+            await _host.db.hasMessageWithClientId(
+                convoId, env.senderDeviceId, clientMsgId))) {
       await _host.ack([env.envelopeId]);
       // Answer again, or a sender whose first receipt was lost keeps resending.
       await _reconfirmDuplicate(env, myDeviceId, convoId, clientMsgId);
@@ -244,7 +358,7 @@ class MessageAppender {
     // own-device cache if it's cold so a receive-only linked device still
     // recognises a sibling device as ours.
     final mine = await _host.isMyDeviceWarm(env.senderDeviceId, myDeviceId);
-    final message = ChatMessage(
+    var message = ChatMessage(
       envelopeId: env.envelopeId,
       conversationId: convoId,
       senderDeviceId: env.senderDeviceId,
@@ -264,12 +378,30 @@ class MessageAppender {
       mediaFilename: mediaFilename,
       voiceWaveform: voiceWaveform,
       mediaDurationMs: mediaDurationMs,
-      replyToEnvelopeId: replyRef?.envelopeId,
+      replyToEnvelopeId: replyRef?.storedId,
       replyToSender: replyRef?.sender,
       replyToPreview: replyRef?.preview,
       forwarded: forwarded,
       viewOnce: viewOnce,
     );
+    if (fromBlockedPeer) {
+      // Remembered, so a resend after an unblock does not bring it back.
+      await _deletedMessages?.remember([message]);
+      await _host.ack([env.envelopeId]);
+      return;
+    }
+    final topics = _topics;
+    if (topics != null) {
+      final placed =
+          await topics.place(convoId, message, topicId: topicId);
+      if (placed == null) {
+        // Sent into a topic that has since been deleted.
+        await _host.ack([env.envelopeId]);
+        return;
+      }
+      message = placed;
+      if (!mine) await topics.noteArrival(convoId, message.topicId);
+    }
 
     // Re-read the Conversation — it may have been mutated by a concurrent send
     // while decrypt was in flight. This is the lock-exclusive section.
@@ -280,9 +412,8 @@ class MessageAppender {
     final applyPriv = privHeader != null &&
         !mine &&
         existing.kind == ConversationKind.oneToOne;
-    // A blocked contact's messages are still decrypted + stored (so the MLS
-    // epoch / ratchet stays in sync) but arrive silently: no unread bump, no
-    // un-archive, no delivered/read receipt.
+    // In a blocked chat only our own devices' copies get this far; they leave
+    // the chat archived and unread-free.
     final blocked = existing.blocked;
     final updated = existing.copyWith(
       messages: [...existing.messages, message],
@@ -292,6 +423,10 @@ class MessageAppender {
           ? existing.unreadCount
           : existing.unreadCount + 1,
       archived: blocked ? existing.archived : false,
+      // Replying from our other device accepted the request there.
+      pending: mine && existing.kind == ConversationKind.oneToOne
+          ? false
+          : null,
       peerBlocksScreenshots: applyPriv ? privHeader.blocksScreenshots : null,
       peerBlocksForwarding: applyPriv ? privHeader.blocksForwarding : null,
     );
@@ -299,27 +434,33 @@ class MessageAppender {
     // ONE commit for the pair, not two. On an encrypted store each commit pays
     // its own crypto + fsync, and this runs once per inbound envelope — so a
     // catchup drain was paying double for every message it appended.
-    await _host.db.upsertConversationWithMessages(updated, [message]);
+    Future<void> write() =>
+        _host.db.upsertConversationWithMessages(updated, [message]);
+    final clock = _phaseClock;
+    await (clock == null ? write() : clock.measure(ReceivePhase.persist, write));
     await _host.maybeTrim(convoId);
     _host.notifyHost();
 
     await _host.ack([env.envelopeId]);
 
-    // Send a "delivered" receipt back to the sender (1:1 visible content only).
-    // Fired AFTER this lock releases — sendControl re-acquires the conversation
-    // lock, so calling it inline would self-deadlock. Receipts are controls
-    // (dropped on receipt), so they never trigger a receipt of their own.
+    // Queue a "delivered" receipt back to the sender (1:1 visible content only).
+    // The batcher sends it detached, AFTER this lock releases (sendControl
+    // re-acquires the conversation lock), coalesced with the rest of a catch-up
+    // drain into one receipt per conversation. Receipts are controls (dropped
+    // on receipt), so they never trigger a receipt of their own.
     if (!message.mine &&
         !blocked &&
         updated.kind == ConversationKind.oneToOne &&
         kind != MessageKind.system) {
       // Both names: only the client id survives a fan-out or a resend, and older
       // senders match on the envelope id.
-      final ids = [env.envelopeId, ?clientMsgId];
-      unawaited(Future(() => _controlSender.sendControl(
-            convoId,
-            MessageControl.receipt(ReceiptKind.delivered, ids).encode(),
-          )));
+      _deliveredReceipts.add(convoId, [
+        PendingDeliveredReceipt(
+          envelopeId: env.envelopeId,
+          clientMsgId: clientMsgId,
+          serverTs: env.serverTs,
+        ),
+      ]);
     }
 
     // Raise a notification for the inbound message. The main isolate has to do
@@ -335,6 +476,16 @@ class MessageAppender {
     // the FCM wakeup while the app was offline (or are unread the user is about
     // to see on open), so notifying again is the "tapped the push, app
     // reconnected, got pinged a second time for the same message" duplicate.
+    // The web client has no OS sound, so it chimes itself — same rules as the
+    // banner EXCEPT it also chimes while the thread is open (a message arriving
+    // in the chat you're looking at is still worth a sound).
+    if (!message.mine &&
+        !blocked &&
+        !updated.muted &&
+        kind != MessageKind.system &&
+        !_isCatchupEnvelope(env.envelopeId)) {
+      _chime?.play();
+    }
     final notifications = _notifications;
     final activelyViewing =
         _appInForeground() && _activeConversationId() == convoId;
@@ -365,11 +516,13 @@ class MessageAppender {
         await _host.isMyDeviceWarm(env.senderDeviceId, myDeviceId)) {
       return;
     }
-    final ids = [env.envelopeId, clientMsgId];
-    unawaited(Future(() => _controlSender.sendControl(
-          convoId,
-          MessageControl.receipt(ReceiptKind.delivered, ids).encode(),
-        )));
+    _deliveredReceipts.add(convoId, [
+      PendingDeliveredReceipt(
+        envelopeId: env.envelopeId,
+        clientMsgId: clientMsgId,
+        serverTs: env.serverTs,
+      ),
+    ]);
   }
 
   /// Stores a chunk of backfilled history from a sibling device. Each message
@@ -393,6 +546,13 @@ class MessageAppender {
       if (existingIds.contains(b.envelopeId)) continue;
       final cid = b.clientMsgId;
       if (cid != null && !existingCids.add(cid)) continue;
+      if (await _deletedMessages?.contains(
+              envelopeId: b.envelopeId,
+              senderDeviceId: b.senderDeviceId,
+              clientMsgId: cid) ??
+          false) {
+        continue;
+      }
       existingIds.add(b.envelopeId);
       additions.add(ChatMessage(
         envelopeId: b.envelopeId,
@@ -416,6 +576,7 @@ class MessageAppender {
         replyToPreview: b.replyToPreview,
         forwarded: b.forwarded,
         clientMsgId: b.clientMsgId,
+        placement: b.placement,
         expiresAt: b.expiresAtMs == null
             ? null
             : DateTime.fromMillisecondsSinceEpoch(b.expiresAtMs!, isUtc: true),
@@ -423,9 +584,11 @@ class MessageAppender {
     }
     if (additions.isEmpty) return;
     await _host.db.upsertMessages(convoId, additions);
-    final merged = [...convo.messages, ...additions]
+    final current = _host.conversation(convoId);
+    if (current == null) return;
+    final merged = [...current.messages, ...additions]
       ..sort((a, b) => a.serverTs.compareTo(b.serverTs));
-    _host.setConversation(convoId, convo.copyWith(messages: merged));
+    _host.setConversation(convoId, current.copyWith(messages: merged));
     _host.notifyHost();
   }
 }

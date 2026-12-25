@@ -337,4 +337,26 @@ void main() {
       expect(host.notifies, 0);
     });
   });
+
+  group('LinkPreviewService across devices', () {
+    test('attaches a card to a message held under another envelope id',
+        () async {
+      final host = _FakeHost(_convoWith([
+        _msg(mine: false, sender: 'dev-bob').copyWith(clientMsgId: 'cid-1'),
+      ]));
+
+      await _service(host).applyInbound(
+        conversationId: _convoId,
+        control: const MessageControl.linkPreview(
+          targetEnvelopeId: 'their-copy',
+          targetCid: 'cid-1',
+          preview: _preview,
+        ),
+        senderDeviceId: 'dev-bob',
+        myDeviceId: 'dev-me',
+      );
+
+      expect(host.convo!.messages.single.linkPreview, _preview);
+    });
+  });
 }

@@ -1,6 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'secure_storage.dart';
+import 'secure_storage_snapshot.dart';
 
 /// Production wrapper around flutter_secure_storage. Excluded from coverage.
 ///
@@ -25,16 +26,35 @@ class SecureStorageImpl implements SecureStorage {
 
   final FlutterSecureStorage _impl;
 
-  @override
-  Future<String?> getString(String key) => _impl.read(key: key);
+  /// Shared by every instance in this isolate (the app creates several), so the
+  /// whole startup read burst is served by one bulk read.
+  static SecureStorageSnapshot? _bootSnapshot;
+
+  SecureStorageSnapshot get _snapshot => _bootSnapshot ??=
+      SecureStorageSnapshot(loadAll: () => _impl.readAll());
 
   @override
-  Future<void> putString(String key, String value) =>
-      _impl.write(key: key, value: value);
+  Future<String?> getString(String key) async {
+    final found = await _snapshot.lookup(key);
+    if (found.hit) return found.value;
+    return _impl.read(key: key);
+  }
 
   @override
-  Future<void> delete(String key) => _impl.delete(key: key);
+  Future<void> putString(String key, String value) async {
+    await _impl.write(key: key, value: value);
+    _snapshot.applyWrite(key, value);
+  }
 
   @override
-  Future<void> clear() => _impl.deleteAll();
+  Future<void> delete(String key) async {
+    await _impl.delete(key: key);
+    _snapshot.applyDelete(key);
+  }
+
+  @override
+  Future<void> clear() async {
+    await _impl.deleteAll();
+    _snapshot.applyClear();
+  }
 }

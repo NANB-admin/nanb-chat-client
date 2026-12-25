@@ -33,8 +33,8 @@ class ReceiptService {
     List<String> ids, {
     bool transportOnly = false,
   }) async {
-    final live = _host.conversation(conversationId);
-    if (live == null) return;
+    final before = _host.conversation(conversationId);
+    if (before == null) return;
     final next = kind == ReceiptKind.read
         ? MessageDeliveryStatus.read
         : MessageDeliveryStatus.delivered;
@@ -42,7 +42,10 @@ class ReceiptService {
     bool matches(ChatMessage m) =>
         idSet.contains(m.envelopeId) ||
         (m.clientMsgId != null && idSet.contains(m.clientMsgId));
-    await _recordEvidence(live, matches, next, transportOnly);
+    await _recordEvidence(before, matches, next, transportOnly);
+    // Re-read: a send can add its row while the evidence is being written.
+    final live = _host.conversation(conversationId);
+    if (live == null) return;
     final now = DateTime.now().toUtc();
     final touched = <ChatMessage>[];
     final rebuilt = <ChatMessage>[

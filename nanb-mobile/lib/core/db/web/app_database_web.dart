@@ -1,8 +1,12 @@
 import '../../../features/chat/models/chat_message.dart';
 import '../../../features/chat/models/conversation.dart';
 import '../../../features/chat/models/group_member.dart';
+import '../../../features/chat/models/pending_placement.dart';
+import '../../../features/chat/models/topic.dart';
+import '../../../features/chat/models/topic_filter.dart';
 import '../../crypto/conversation_crypto_state.dart';
 import '../app_database.dart';
+import '../durable_writes.dart';
 import 'conversation_store.dart';
 import 'crypto_state_store.dart';
 import 'deleted_group_store.dart';
@@ -11,6 +15,8 @@ import 'message_store.dart';
 import 'messages_web_table.dart';
 import 'models/web_db_snapshot.dart';
 import 'models/web_table_names.dart';
+import 'pending_placement_store.dart';
+import 'topic_store.dart';
 import 'web_db_store.dart';
 import 'web_journal.dart';
 import 'web_table.dart';
@@ -24,7 +30,7 @@ import 'web_write_queue.dart';
 /// in-memory tables are rolled back and nothing is persisted. Like the SQL
 /// implementation, calls made while the database is not open are harmless
 /// no-ops that return empty results.
-class AppDatabaseWeb implements AppDatabase {
+class AppDatabaseWeb implements AppDatabase, DurableWrites {
   AppDatabaseWeb({required WebDbStore store, Duration? flushDelay})
       : _store = store {
     _queue = flushDelay == null
@@ -36,6 +42,10 @@ class AppDatabaseWeb implements AppDatabase {
     _membersTable = WebTable(WebTableNames.groupMembers, _journal);
     _cryptoTable = WebTable(WebTableNames.cryptoStates, _journal);
     _deletedTable = WebTable(WebTableNames.deletedGroups, _journal);
+    _topicsTable = WebTable(WebTableNames.topics, _journal);
+    _pendingTable = WebTable(WebTableNames.pendingPlacements, _journal);
+    _topics = TopicStore(_topicsTable);
+    _pending = PendingPlacementStore(_pendingTable);
     _conversations = ConversationStore(_conversationsTable);
     _messages = MessageStore(_messagesTable);
     _members = GroupMemberStore(_membersTable);
@@ -56,6 +66,10 @@ class AppDatabaseWeb implements AppDatabase {
   late final GroupMemberStore _members;
   late final CryptoStateStore _crypto;
   late final DeletedGroupStore _deleted;
+  late final WebTable _topicsTable;
+  late final WebTable _pendingTable;
+  late final TopicStore _topics;
+  late final PendingPlacementStore _pending;
 
   bool _open = false;
 
@@ -63,6 +77,7 @@ class AppDatabaseWeb implements AppDatabase {
   bool get isOpen => _open;
 
   /// Waits until every committed change has reached the [WebDbStore].
+  @override
   Future<void> flush() => _queue.flush();
 
   /// Runs [body] atomically against the tables: all-or-nothing in memory, and
@@ -97,6 +112,8 @@ class AppDatabaseWeb implements AppDatabase {
       WebTableNames.groupMembers: _membersTable,
       WebTableNames.cryptoStates: _cryptoTable,
       WebTableNames.deletedGroups: _deletedTable,
+      WebTableNames.topics: _topicsTable,
+      WebTableNames.pendingPlacements: _pendingTable,
     };
     tables.forEach((name, table) {
       table.dropAll();
@@ -121,6 +138,8 @@ class AppDatabaseWeb implements AppDatabase {
         _membersTable,
         _cryptoTable,
         _deletedTable,
+        _topicsTable,
+        _pendingTable,
       ];
 
   @override
@@ -136,10 +155,37 @@ class AppDatabaseWeb implements AppDatabase {
     String conversationId, {
     required int limit,
     int? beforeServerTsMs,
+    TopicFilter? topic,
   }) async {
     if (!_open) return const [];
     return _messages.page(conversationId,
-        limit: limit, beforeServerTsMs: beforeServerTsMs);
+        limit: limit, beforeServerTsMs: beforeServerTsMs, topic: topic);
+  }
+
+  @override
+  Future<List<Topic>> loadTopics(String conversationId) async {
+    if (!_open) return const [];
+    return _topics.forConversation(conversationId);
+  }
+
+  @override
+  Future<void> upsertTopic(Topic topic) async {
+    if (!_open) return;
+    runInTransaction(() => _topics.upsert(topic));
+  }
+
+  @override
+  Future<void> savePendingPlacement(PendingPlacement pending) async {
+    if (!_open) return;
+    runInTransaction(() => _pending.save(pending));
+  }
+
+  @override
+  Future<PendingPlacement?> takePendingPlacement(
+      String conversationId, String clientMsgId) async {
+    if (!_open) return null;
+    return runInTransaction(
+        () => _pending.take(conversationId, clientMsgId));
   }
 
   @override
@@ -174,6 +220,8 @@ class AppDatabaseWeb implements AppDatabase {
     runInTransaction(() {
       _members.deleteForConversation(conversationId);
       _messages.deleteForConversation(conversationId);
+      _topics.deleteForConversation(conversationId);
+      _pending.deleteForConversation(conversationId);
       _conversations.delete(conversationId);
     });
   }
@@ -198,6 +246,15 @@ class AppDatabaseWeb implements AppDatabase {
   ) async {
     if (!_open) return false;
     return _messages.hasClientId(conversationId, senderDeviceId, clientMsgId);
+  }
+
+  @override
+  Future<List<ChatMessage>> messagesByClientId(
+    String conversationId,
+    String clientMsgId,
+  ) async {
+    if (!_open) return const [];
+    return _messages.byClientId(conversationId, clientMsgId);
   }
 
   @override

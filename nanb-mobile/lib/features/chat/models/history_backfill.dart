@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'field_version.dart';
 import 'message_kind.dart';
+import 'topic_placement.dart';
 
 /// One past message replayed to a freshly-linked own device as history
 /// backfill. Mirrors the displayable subset of `ChatMessage`: the receiver
@@ -30,6 +32,7 @@ class BackfillMessage {
     this.replyToPreview,
     this.forwarded = false,
     this.clientMsgId,
+    this.placement = TopicPlacement.general,
   });
 
   final String envelopeId;
@@ -57,6 +60,9 @@ class BackfillMessage {
   /// message its sibling replays.
   final String? clientMsgId;
 
+  /// The chat topic the message is in.
+  final TopicPlacement placement;
+
   /// Compact JSON. Byte arrays are base64 (smaller + safe inside JSON); absent
   /// optional fields are omitted to keep chunks small.
   Map<String, Object?> toJson() => {
@@ -80,6 +86,11 @@ class BackfillMessage {
         if (replyToPreview != null) 'rprev': replyToPreview,
         if (forwarded) 'fwd': true,
         if (clientMsgId != null) 'cid': clientMsgId,
+        if (placement.topicId != null) 'tp': placement.topicId,
+        if (placement.version != null) ...{
+          'tpt': placement.version!.timestampMs,
+          'tpd': placement.version!.deviceId,
+        },
       };
 
   static BackfillMessage? fromJson(Map<Object?, Object?> j) {
@@ -131,6 +142,12 @@ class BackfillMessage {
       replyToPreview: j['rprev'] is String ? j['rprev'] as String : null,
       forwarded: j['fwd'] == true,
       clientMsgId: j['cid'] is String ? j['cid'] as String : null,
+      placement: TopicPlacement(
+        j['tp'] is String ? j['tp'] as String : null,
+        j['tpt'] is int && j['tpd'] is String
+            ? FieldVersion(j['tpt'] as int, j['tpd'] as String)
+            : null,
+      ),
     );
   }
 }

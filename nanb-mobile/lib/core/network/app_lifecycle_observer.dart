@@ -70,7 +70,8 @@ class AppLifecycleObserver extends WidgetsBindingObserver {
         // (cheap probe) and reconnect only if it's actually dead — keeping a
         // live socket avoids a reconnect that costs several seconds over Tor.
         // (Also skips any pending backoff, like onAppResumed.)
-        unawaited(_supervisor().verifyConnectionOrReconnect());
+        unawaited(_supervisor()
+            .verifyConnectionOrReconnect(backgroundedFor: _now().difference(bg)));
       } else {
         _supervisor().onAppResumed();
       }

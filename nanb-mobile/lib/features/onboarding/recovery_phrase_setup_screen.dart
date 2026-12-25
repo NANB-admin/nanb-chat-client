@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/design_tokens.dart';
+import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
@@ -159,7 +160,7 @@ class _RecoveryPhraseSetupScreenState
                       Text(
                         '${words.length} words · minimum '
                         '${RecoveryPhrase.minNewCustomWords}',
-                        style: monoStyle(
+                        style: interStyle(
                           fontSize: 10.5,
                           color: _phraseOk ? t.textMuted : t.danger,
                           letterSpacing: 0.3,
@@ -222,7 +223,7 @@ class _RecoveryPhraseSetupScreenState
                           _customMode
                               ? 'Use generated words instead'
                               : 'Use my own words instead',
-                          style: monoStyle(
+                          style: interStyle(
                             fontSize: 11.5,
                             color: t.accent,
                             letterSpacing: 0.3,
@@ -242,7 +243,7 @@ class _RecoveryPhraseSetupScreenState
                         ),
                         child: Text(
                           _error!,
-                          style: monoStyle(fontSize: 11, color: t.danger)
+                          style: interStyle(fontSize: 11, color: t.danger)
                               .copyWith(height: 1.5),
                         ),
                       ),
@@ -336,7 +337,7 @@ class _CustomWarning extends StatelessWidget {
               'A custom phrase is only as strong as you make it. Anyone who '
               'guesses these words takes over your account — avoid lyrics, '
               'quotes, names and dates.',
-              style: monoStyle(fontSize: 11, color: t.danger)
+              style: interStyle(fontSize: 11, color: t.danger)
                   .copyWith(height: 1.5),
             ),
           ),
@@ -431,7 +432,7 @@ class _DangerCallout extends StatelessWidget {
           Expanded(
             child: Text(
               "We can't help you recover this. If you lose it, your account is gone.",
-              style: monoStyle(fontSize: 11, color: t.danger).copyWith(height: 1.5),
+              style: interStyle(fontSize: 11, color: t.danger).copyWith(height: 1.5),
             ),
           ),
         ],

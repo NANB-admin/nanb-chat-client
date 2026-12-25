@@ -7,8 +7,10 @@ import { ErrorType, MlsErrorType, isCcError } from "@wireapp/core-crypto/src/cor
 
 export class NanbMlsArgumentError extends Error {}
 
+// DuplicateMessage / BufferedFutureMessage get their own codes (as on Android):
+// a duplicate is a benign redelivery, and a buffered-future message comes back
+// in the later Commit's `buffered` list - neither is group split-brain.
 const DECRYPT_FAILED = new Set([
-  MlsErrorType.DuplicateMessage,
   MlsErrorType.WrongEpoch,
   MlsErrorType.StaleCommit,
   MlsErrorType.MessageEpochTooOld,
@@ -32,6 +34,8 @@ export function classify(e) {
   if (e instanceof NanbMlsArgumentError) return ["mls_invalid_argument", message];
   if (isCcError(e, ErrorType.Mls)) {
     const t = e.context && e.context.type;
+    if (t === MlsErrorType.DuplicateMessage) return ["mls_duplicate_message", message];
+    if (t === MlsErrorType.BufferedFutureMessage) return ["mls_buffered_future", message];
     if (DECRYPT_FAILED.has(t)) return ["mls_decrypt_failed", message];
     if (t === MlsErrorType.OrphanWelcome) return ["mls_orphan_welcome", message];
     if (INVALID_ARGUMENT.has(t)) return ["mls_invalid_argument", message];

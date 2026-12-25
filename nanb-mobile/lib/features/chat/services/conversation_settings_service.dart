@@ -15,7 +15,9 @@ class ConversationSettingsService {
     required SecureStorage secureStorage,
     required String mutedKey,
     required String blockedKey,
-  })  : _host = host,
+    Iterable<String> Function()? retainedBlockedIds,
+  })  : _retainedBlockedIds = retainedBlockedIds,
+        _host = host,
         _secureStorage = secureStorage,
         _mutedKey = mutedKey,
         _blockedKey = blockedKey;
@@ -24,6 +26,9 @@ class ConversationSettingsService {
   final SecureStorage _secureStorage;
   final String _mutedKey;
   final String _blockedKey;
+
+  /// Blocked chats that are deleted right now; their senders stay silenced.
+  final Iterable<String> Function()? _retainedBlockedIds;
 
   /// Pins the conversation to the top of the chat list (local-only preference).
   Future<void> setPinned(String conversationId, bool pinned) =>
@@ -93,6 +98,8 @@ class ConversationSettingsService {
     final ids = [
       for (final c in _host.allConversations())
         if (c.blocked) c.id,
+      for (final id in _retainedBlockedIds?.call() ?? const <String>[])
+        if (_host.conversation(id) == null) id,
     ];
     try {
       await _secureStorage.putString(_blockedKey, jsonEncode(ids));

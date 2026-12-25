@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'models/buffered_mls_message.dart';
+
 /// Result of decrypting an MLS envelope with structured side-state.
 ///
 /// [plaintext] is the application-message bytes, or null when the envelope
@@ -19,6 +21,7 @@ class DecryptMlsResult {
     required this.selfRemoved,
     required this.newEpoch,
     this.senderClientId,
+    this.buffered = const [],
   });
   final List<int>? plaintext;
   final bool selfRemoved;
@@ -32,6 +35,11 @@ class DecryptMlsResult {
   /// `sender_device_id`, so the transport field becomes removable.
   final String? senderClientId;
 
+  /// Only on a Commit: application messages of the epoch it creates that
+  /// arrived before it and were held by CoreCrypto. Their own envelopes failed
+  /// with [MlsBufferedFutureException]; this is where their plaintext lands.
+  final List<BufferedMlsMessage> buffered;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -39,7 +47,8 @@ class DecryptMlsResult {
           listEquals(plaintext, other.plaintext) &&
           selfRemoved == other.selfRemoved &&
           newEpoch == other.newEpoch &&
-          senderClientId == other.senderClientId;
+          senderClientId == other.senderClientId &&
+          listEquals(buffered, other.buffered);
 
   @override
   int get hashCode => Object.hash(
@@ -47,5 +56,6 @@ class DecryptMlsResult {
         selfRemoved,
         newEpoch,
         senderClientId,
+        Object.hashAll(buffered),
       );
 }

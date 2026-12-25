@@ -63,7 +63,8 @@ enum SystemEventKind {
   youWereRemoved,
   groupInfo,
   call,
-  screenshotTaken;
+  screenshotTaken,
+  messagesMoved;
 
   String get wireName {
     switch (this) {
@@ -85,6 +86,8 @@ enum SystemEventKind {
         return 'call';
       case SystemEventKind.screenshotTaken:
         return 'screenshot_taken';
+      case SystemEventKind.messagesMoved:
+        return 'messages_moved';
     }
   }
 
@@ -118,7 +121,27 @@ class SystemEvent {
     this.callDurationSeconds,
     this.callVideo,
     this.byYou,
+    this.count,
   });
+
+  /// Injected locally (never sent on the wire) when messages are moved to
+  /// another topic: "Sam moved 3 messages to Trip".
+  factory SystemEvent.messagesMoved({
+    String? username,
+    bool byYou = false,
+    required int count,
+    required String toName,
+  }) =>
+      SystemEvent(
+        kind: SystemEventKind.messagesMoved,
+        username: username,
+        byYou: byYou,
+        count: count,
+        toName: toName,
+      );
+
+  /// Non-null only for [SystemEventKind.messagesMoved].
+  final int? count;
 
   /// Group name + full member roster, broadcast by the creator (as the
   /// first application message after the Welcomes) and re-broadcast on
@@ -295,6 +318,7 @@ class SystemEvent {
     if (callDurationSeconds != null) m['c_dur'] = callDurationSeconds;
     if (callVideo == true) m['c_vid'] = true;
     if (byYou == true) m['by_you'] = true;
+    if (count != null) m['n'] = count;
     return jsonEncode(m);
   }
 
@@ -323,6 +347,7 @@ class SystemEvent {
         by: raw['by'] as String?,
         fromName: raw['from'] as String?,
         toName: raw['to'] as String?,
+        count: raw['n'] as int?,
         at: atRaw is String ? DateTime.tryParse(atRaw)?.toUtc() : null,
         groupName: raw['gname'] as String?,
         groupAvatar: raw['gavatar'] as String?,
@@ -350,6 +375,7 @@ class SystemEvent {
       case SystemEventKind.memberJoined:
         return '${username ?? "Someone"} joined the group';
       case SystemEventKind.memberRemoved:
+        if (by != null && by == username) return '$by left';
         return '${by ?? "Someone"} removed ${username ?? "a member"}';
       case SystemEventKind.groupRenamed:
         return '${by ?? "Someone"} renamed the group · "${fromName ?? ""}" → "${toName ?? ""}"';
@@ -367,6 +393,10 @@ class SystemEvent {
         // Silent metadata — applied to the conversation, not rendered as a
         // visible system line. displayText is only a fallback.
         return 'Group updated';
+      case SystemEventKind.messagesMoved:
+        final who = byYou == true ? 'You' : username ?? 'Someone';
+        final what = count == 1 ? '1 message' : '$count messages';
+        return '$who moved $what to $toName';
       case SystemEventKind.call:
         final dir = (callOutgoing ?? false) ? 'Outgoing' : 'Incoming';
         final noun = (callVideo ?? false) ? 'video call' : 'call';

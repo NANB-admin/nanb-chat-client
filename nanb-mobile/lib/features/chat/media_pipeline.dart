@@ -3,6 +3,8 @@ import 'dart:convert';
 import '../../core/crypto/media_cipher.dart';
 import '../../core/network/api_client.dart';
 import '../../core/network/transient_retry.dart';
+import 'models/chunk_manifest.dart';
+import 'models/chunked_media_exception.dart';
 import 'models/message_kind.dart';
 
 /// End-to-end encrypted media upload + download. The server (Plan 3) handles
@@ -98,7 +100,8 @@ class MediaPipeline {
   }
 
   /// Fetch + decrypt + integrity-check the media for `descriptor`. Throws
-  /// `StateError` on hash mismatch (tampered or wrong descriptor).
+  /// `StateError` on hash mismatch (tampered or wrong descriptor), and
+  /// [ChunkedMediaException] when the object is a large, chunked one.
   ///
   /// The fetch transport (server onion stream when on Tor, else
   /// presigned/CloudFront) is chosen inside the [ApiClient] — `getMedia`
@@ -115,6 +118,11 @@ class MediaPipeline {
     if (!_listEq(actualSha, descriptor.sha256)) {
       throw StateError('media: sha256 mismatch — content tampered or descriptor corrupt');
     }
+    // A large object is stored as chunks + a manifest, and the descriptor points
+    // at the manifest. Surface it so the caller streams the chunks to disk
+    // instead of treating the manifest text as the media.
+    final manifest = ChunkManifest.tryDecode(plaintext);
+    if (manifest != null) throw ChunkedMediaException(manifest);
     return plaintext;
   }
 

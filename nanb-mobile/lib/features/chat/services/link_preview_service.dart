@@ -5,6 +5,7 @@ import '../models/link_preview.dart';
 import '../models/message_control.dart';
 import '../models/message_kind.dart';
 import 'link_detector.dart';
+import 'control_target_resolver.dart';
 import 'notifier_service_host.dart';
 
 /// Builds one link's preview card, or null when there isn't one. The app backs
@@ -50,6 +51,7 @@ class LinkPreviewService {
     );
     final control = MessageControl.linkPreview(
       targetEnvelopeId: sent.envelopeId,
+      targetCid: sent.clientMsgId,
       preview: preview,
     ).encode();
     // Peer (relayed to the peer's devices) + our own other devices.
@@ -72,27 +74,22 @@ class LinkPreviewService {
   }) async {
     final preview = control.linkPreview;
     if (preview == null) return;
-    final target = await _find(conversationId, control.targetEnvelopeId);
-    if (target == null || target.kind != MessageKind.text) return;
-
     final senderIsMe = await _host.isMyDeviceWarm(senderDeviceId, myDeviceId);
-    if (senderIsMe != target.mine) return; // not the author's side
-    if (!senderIsMe && target.senderDeviceId != senderDeviceId) return;
+    final target = await ControlTargetResolver(_host).find(
+      conversationId,
+      envelopeId: control.targetEnvelopeId,
+      clientMsgId: control.targetCid,
+      // Only the author's side may attach a card.
+      accepts: (m) =>
+          m.mine == senderIsMe &&
+          (senderIsMe || m.senderDeviceId == senderDeviceId),
+    );
+    if (target == null || target.kind != MessageKind.text) return;
 
     final linksInBody = LinkDetector.find(target.body).map((l) => l.url);
     if (!linksInBody.contains(preview.url)) return;
 
     await _applyLocked(conversationId, target.envelopeId, preview);
-  }
-
-  Future<ChatMessage?> _find(String conversationId, String envelopeId) async {
-    final live = _host.conversation(conversationId);
-    if (live != null) {
-      for (final m in live.messages) {
-        if (m.envelopeId == envelopeId) return m;
-      }
-    }
-    return _host.db.getMessage(envelopeId);
   }
 
   /// Stores [preview] on the message and notifies. The caller must hold the

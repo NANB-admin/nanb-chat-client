@@ -3,6 +3,7 @@ import 'dart:async';
 import '../models/chat_message.dart';
 import '../models/message_control.dart';
 import '../models/message_kind.dart';
+import 'control_target_resolver.dart';
 import 'notifier_service_host.dart';
 
 /// Keeps "Delete for me" in step across THIS account's own devices.
@@ -34,7 +35,9 @@ class DeleteSyncService {
     unawaited(_host
         .sendSelfControl(
           conversationId,
-          MessageControl.deleteForMe(message.envelopeId).encode(),
+          MessageControl.deleteForMe(message.envelopeId,
+                  targetCid: message.clientMsgId)
+              .encode(),
         )
         .catchError((_) {/* best-effort; the local delete already happened */}));
   }
@@ -51,20 +54,14 @@ class DeleteSyncService {
   }) async {
     if (!control.isDeleteForMe) return;
     if (!await _host.isMyDeviceWarm(senderDeviceId, myDeviceId)) return;
-    final live = _host.conversation(conversationId);
-    if (live == null) return;
-    final id = control.targetEnvelopeId;
-    for (final m in live.messages) {
-      if (m.envelopeId == id) {
-        await _deleteMessageLocal(conversationId, m);
-        return;
-      }
-    }
-    // Outside the in-memory window: delete the stored row, but only if it
-    // belongs to this conversation (the id alone must not reach across chats).
-    final stored = await _host.db.getMessage(id);
-    if (stored == null || stored.conversationId != conversationId) return;
-    await _deleteMessageLocal(conversationId, stored);
+    if (_host.conversation(conversationId) == null) return;
+    // Scoped to this conversation: an id alone must not reach across chats.
+    final target = await ControlTargetResolver(_host).find(
+      conversationId,
+      envelopeId: control.targetEnvelopeId,
+      clientMsgId: control.targetCid,
+    );
+    if (target != null) await _deleteMessageLocal(conversationId, target);
   }
 
   /// Messages that never reached the server (still in the outbox) and local-only

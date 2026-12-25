@@ -1,13 +1,27 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:nanb_chat/features/chat/models/topic_placement.dart';
+import 'package:nanb_chat/features/chat/models/topic.dart';
+import 'package:nanb_chat/features/chat/models/topic_control.dart';
+import 'package:nanb_chat/features/chat/models/field_version.dart';
+import 'package:nanb_chat/core/db/app_database.dart';
+import 'package:nanb_chat/features/chat/services/topic_service.dart';
 import 'package:nanb_chat/app/providers.dart';
 import 'package:nanb_chat/app/router.dart';
 import 'package:nanb_chat/app/theme.dart';
 import 'package:nanb_chat/core/models/report_reason.dart';
+import 'package:nanb_chat/core/models/jwt_session.dart';
 import 'package:nanb_chat/core/network/connection_state.dart' as conn;
+import 'package:nanb_chat/core/secure_storage/secure_storage.dart';
+import 'package:nanb_chat/app/widgets/app_icon.dart';
 import 'package:nanb_chat/features/chat/chat_thread_screen.dart';
+import 'package:nanb_chat/features/chat/widgets/new_messages_divider.dart';
+import 'package:nanb_chat/features/chat/widgets/topic_chip.dart';
 import 'package:nanb_chat/features/chat/conversations_notifier.dart';
 import 'package:nanb_chat/features/chat/models/chat_background_override.dart';
 import 'package:nanb_chat/features/chat/models/chat_message.dart';
@@ -18,7 +32,9 @@ import 'package:nanb_chat/features/chat/models/group_member.dart';
 import 'package:nanb_chat/features/chat/models/message_kind.dart';
 import 'package:nanb_chat/features/chat/models/system_event.dart';
 import 'package:nanb_chat/features/chat/widgets/chat_atoms.dart';
+import 'package:nanb_chat/features/chat/services/media_chunk_source.dart';
 import 'package:nanb_chat/features/chat/widgets/chat_composer.dart';
+import 'package:nanb_chat/features/onboarding/session_repository.dart';
 
 // ---------------------------------------------------------------------------
 // Fake notifier
@@ -36,12 +52,59 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
         _connectionState = connectionState;
 
   final Conversation? _conversation;
+
+  @override
+  late final TopicService topics =
+      TopicService(this, deleteMessage: (_, _) async {});
+
+  @override
+  final AppDatabaseInMemory db = AppDatabaseInMemory();
+
+  /// Controls the screen asked to send, in call order.
+  final List<String> sentControls = [];
+
+  @override
+  Future<void> sendControl(String conversationId, String body,
+      {String? pushKind,
+      String? toDeviceId,
+      bool allPeerDevices = false}) async {
+    sentControls.add(body);
+  }
+
+  @override
+  Future<void> sendSelfControl(String conversationId, String body,
+      {String pushKind = 'silent'}) async {}
+
+  @override
+  Future<String> selfDeviceId() async => 'dev-me';
+
+  @override
+  Conversation? conversation(String id) => _conversation;
+
+  @override
+  void notifyHost() => notifyListeners();
+
   final bool _hydrated;
   final bool _catchupSettled;
   final conn.ConnectionState _connectionState;
 
   @override
   conn.ConnectionState get connectionState => _connectionState;
+
+  /// Sources handed to [sendLargeVideo], in call order.
+  final List<MediaChunkSource> largeVideoSources = [];
+
+  @override
+  Future<void> sendLargeVideo({
+    required String conversationId,
+    required String myDeviceId,
+    required MediaChunkSource source,
+    required String mimeType,
+    String caption = '',
+    bool viewOnce = false,
+  }) async {
+    largeVideoSources.add(source);
+  }
 
   /// No stalled start-up phase in tests, so the banner renders its plain
   /// label. Non-nullable, so the Mock's null default would throw.
@@ -53,6 +116,10 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
   @override
   String get catchupDiagnostic => '';
 
+
+  /// Read by the message menu. Non-nullable, so the Mock's null would throw.
+  @override
+  String get myAccountId => 'acct-me';
 
   @override
   bool get hydrated => _hydrated;
@@ -71,6 +138,9 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
 
   @override
   void markRead(String conversationId) {}
+
+  @override
+  bool get appInForeground => true;
 
   @override
   ChatBackgroundOverride backgroundOverrideOf(String conversationId) =>
@@ -134,6 +204,9 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
   // The thread top bar asks this to decide whether to show the call button.
   @override
   bool isCallable(String conversationId) => false;
+
+  @override
+  bool isGroupCallable(String conversationId) => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -231,6 +304,7 @@ Conversation _oneToOneConv({
   List<ChatMessage> messages = const [],
   bool pending = false,
   bool hasMoreOlderMessages = false,
+  int unreadCount = 0,
 }) =>
     Conversation(
       id: '1to1:me:bob',
@@ -239,13 +313,17 @@ Conversation _oneToOneConv({
       peerDeviceId: 'dev-bob',
       peerIdentityPubKey: const [],
       messages: messages,
-      unreadCount: 0,
+      unreadCount: unreadCount,
       kind: ConversationKind.oneToOne,
       pending: pending,
       hasMoreOlderMessages: hasMoreOlderMessages,
     );
 
-Widget _buildHarness(Conversation conv, {_FakeNotifier? notifier}) {
+Widget _buildHarness(
+  Conversation conv, {
+  _FakeNotifier? notifier,
+  SessionRepository? sessions,
+}) {
   final fake = notifier ?? _FakeNotifier(conversation: conv);
 
   final router = GoRouter(
@@ -255,6 +333,10 @@ Widget _buildHarness(Conversation conv, {_FakeNotifier? notifier}) {
         builder: (context, state) => ChatThreadScreen(
           conversationId: state.pathParameters['conversationId'] ?? '',
         ),
+      ),
+      GoRoute(
+        path: '/away',
+        builder: (context, state) => const Scaffold(body: Text('Away')),
       ),
       GoRoute(
         path: Routes.groupInfo,
@@ -272,6 +354,7 @@ Widget _buildHarness(Conversation conv, {_FakeNotifier? notifier}) {
   return ProviderScope(
     overrides: [
       conversationsProvider.overrideWith((ref) => fake),
+      if (sessions != null) sessionRepositoryProvider.overrideWithValue(sessions),
     ],
     child: MaterialApp.router(
       theme: buildLightTheme(),
@@ -280,23 +363,36 @@ Widget _buildHarness(Conversation conv, {_FakeNotifier? notifier}) {
   );
 }
 
+/// Pumps (letting real async such as file IO progress) until [finder] matches.
+Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 40 && finder.evaluate().isEmpty; i++) {
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  await tester.pumpAndSettle();
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+Finder _tick(String name) =>
+    find.byWidgetPredicate((w) => w is AppIcon && w.name == name);
 
 void main() {
   group('ChatThreadScreen media delivery ticks', () {
     // Regression: media bubbles (image/voice/video/file) used to render NO
     // status tick — only the text bubble did — so delivery/read receipts on
     // attachments were invisible even though the model status updated.
-    testWidgets('a delivered outgoing file shows the done_all tick',
+    testWidgets('a delivered outgoing file shows the delivered tick',
         (tester) async {
       final conv = _oneToOneConv(
         messages: [_fileMsg(status: MessageDeliveryStatus.delivered)],
       );
       await tester.pumpWidget(_buildHarness(conv));
       await tester.pump();
-      expect(find.byIcon(Icons.done_all), findsOneWidget);
+      expect(_tick('tick_delivered'), findsOneWidget);
     });
 
     testWidgets('a sent (not yet delivered) outgoing file shows a single check',
@@ -306,8 +402,21 @@ void main() {
       );
       await tester.pumpWidget(_buildHarness(conv));
       await tester.pump();
-      expect(find.byIcon(Icons.check), findsOneWidget);
-      expect(find.byIcon(Icons.done_all), findsNothing);
+      expect(_tick('tick_sent'), findsOneWidget);
+      expect(_tick('tick_delivered'), findsNothing);
+    });
+
+    testWidgets('a chat opened with unread messages keeps the divider after '
+        'they are read', (tester) async {
+      final conv = _oneToOneConv(
+        unreadCount: 1,
+        messages: [
+          _fileMsg(status: MessageDeliveryStatus.delivered, mine: false),
+        ],
+      );
+      await tester.pumpWidget(_buildHarness(conv));
+      await tester.pumpAndSettle();
+      expect(find.byType(NewMessagesDivider), findsOneWidget);
     });
 
     testWidgets('an incoming file shows no delivery tick', (tester) async {
@@ -318,7 +427,7 @@ void main() {
       );
       await tester.pumpWidget(_buildHarness(conv));
       await tester.pump();
-      expect(find.byIcon(Icons.done_all), findsNothing);
+      expect(_tick('tick_delivered'), findsNothing);
     });
   });
 
@@ -411,6 +520,196 @@ void main() {
       expect(find.byType(ChatComposer), findsOneWidget);
       expect(find.text('Accept'), findsNothing);
       expect(find.text('Reject'), findsNothing);
+    });
+  });
+
+  group('ChatThreadScreen drafts', () {
+    String composerText(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+    Future<void> leaveAndReturn(WidgetTester tester, Conversation conv) async {
+      final router = GoRouter.of(tester.element(find.byType(ChatThreadScreen)));
+      router.go('/away');
+      await tester.pumpAndSettle();
+      router.go(Routes.chat.replaceFirst(':conversationId', conv.id));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('typed text is still there after leaving and coming back',
+        (tester) async {
+      final conv = _oneToOneConv();
+      await tester.pumpWidget(_buildHarness(conv));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'half typed');
+
+      await leaveAndReturn(tester, conv);
+
+      expect(composerText(tester), 'half typed');
+    });
+
+    testWidgets('a draft that was cleared is not brought back',
+        (tester) async {
+      final conv = _oneToOneConv();
+      await tester.pumpWidget(_buildHarness(conv));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'half typed');
+      await tester.enterText(find.byType(TextField), '');
+
+      await leaveAndReturn(tester, conv);
+
+      expect(composerText(tester), '');
+    });
+
+    testWidgets('typed text stays when switching topic view', (tester) async {
+      final conv = _oneToOneConv();
+      await tester.pumpWidget(_buildHarness(conv));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'half typed');
+
+      await tester.tap(find.text('General'));
+      await tester.pumpAndSettle();
+
+      expect(composerText(tester), 'half typed');
+    });
+  });
+
+  group('ChatThreadScreen reply focus', () {
+    Future<void> pumpThreadWithMessage(WidgetTester tester) async {
+      final conv = _oneToOneConv(messages: [
+        _textMsg(senderDeviceId: 'dev-bob', body: 'see you there'),
+      ]);
+      await tester.pumpWidget(_buildHarness(conv));
+      await tester.pumpAndSettle();
+    }
+
+    bool composerHasFocus(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus;
+
+    testWidgets('swiping a message to reply focuses the composer',
+        (tester) async {
+      await pumpThreadWithMessage(tester);
+
+      await tester.drag(find.text('see you there'), const Offset(400, 0));
+      await tester.pumpAndSettle();
+
+      expect(composerHasFocus(tester), isTrue);
+    });
+
+    testWidgets('choosing Reply from the message menu focuses the composer',
+        (tester) async {
+      await pumpThreadWithMessage(tester);
+
+      await tester.longPress(find.text('see you there'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+
+      expect(composerHasFocus(tester), isTrue);
+    });
+
+    testWidgets('replying brings back a keyboard dismissed while focused',
+        (tester) async {
+      await pumpThreadWithMessage(tester);
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      tester.testTextInput.hide();
+
+      await tester.drag(find.text('see you there'), const Offset(400, 0));
+      await tester.pumpAndSettle();
+
+      expect(tester.testTextInput.isVisible, isTrue);
+    });
+  });
+
+  group('topics', () {
+    ChatMessage topicMsg(String id, {String? topicId, String? replyTo}) =>
+        ChatMessage(
+          envelopeId: id,
+          conversationId: '1to1:me:bob',
+          senderDeviceId: 'dev-bob',
+          body: 'body $id',
+          serverTs: DateTime.utc(2026, 1, 1),
+          mine: false,
+          clientMsgId: 'cid-$id',
+          placement: TopicPlacement(topicId),
+          replyToEnvelopeId: replyTo,
+          replyToSender: replyTo == null ? null : '@bob',
+          replyToPreview: replyTo == null ? null : 'quoted',
+        );
+
+    Future<void> pumpWithTopic(
+        WidgetTester tester, List<ChatMessage> messages) async {
+      final conv = _oneToOneConv(messages: messages);
+      final notifier = _FakeNotifier(conversation: conv);
+      await notifier.db.open(masterKeyHex: 'unused');
+      await notifier.db.upsertTopic(const Topic(
+          id: 't1',
+          conversationId: '1to1:me:bob',
+          name: 'Trip',
+          createdByAccountId: 'me',
+          version: FieldVersion(1, 'dev-me')));
+      await tester.pumpWidget(_buildHarness(conv, notifier: notifier));
+      await tester.pumpAndSettle();
+    }
+
+    final mixed = [topicMsg('a'), topicMsg('b', topicId: 't1')];
+
+    testWidgets('All shows messages from every topic', (tester) async {
+      await pumpWithTopic(tester, mixed);
+
+      expect(find.textContaining('body '), findsNWidgets(2));
+    });
+
+    testWidgets('All labels a message with its topic', (tester) async {
+      await pumpWithTopic(tester, mixed);
+
+      expect(find.text('# Trip'), findsOneWidget);
+    });
+
+    testWidgets('General shows only messages without a topic', (tester) async {
+      await pumpWithTopic(tester, mixed);
+
+      await tester.tap(find.widgetWithText(TopicChip, 'General'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('body b'), findsNothing);
+    });
+
+    testWidgets('a topic shows only its messages', (tester) async {
+      await pumpWithTopic(tester, mixed);
+
+      await tester.tap(find.widgetWithText(TopicChip, 'Trip'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('body a'), findsNothing);
+    });
+
+    testWidgets('a quote names the topic its original is in', (tester) async {
+      await pumpWithTopic(tester,
+          [topicMsg('a', topicId: 't1'), topicMsg('b', replyTo: 'a')]);
+
+      expect(find.textContaining('@bob · in Trip'), findsOneWidget);
+    });
+
+    testWidgets('opening a chat with a message in an unknown topic asks for '
+        'the topic list', (tester) async {
+      final conv = _oneToOneConv(messages: [topicMsg('a', topicId: 't9')]);
+      final notifier = _FakeNotifier(conversation: conv);
+      await notifier.db.open(masterKeyHex: 'unused');
+      await tester.pumpWidget(_buildHarness(conv, notifier: notifier));
+      await tester.pumpAndSettle();
+
+      expect(TopicControl.tryDecode(notifier.sentControls.single),
+          isA<TopicSyncRequestControl>());
+    });
+
+    testWidgets('a message offers to be moved', (tester) async {
+      await pumpWithTopic(tester, mixed);
+
+      await tester.longPress(find.text('body a'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Move to topic'), findsOneWidget);
     });
   });
 
@@ -744,6 +1043,126 @@ void main() {
       await tester.pump();
 
       expect(find.textContaining('Loading conversation'), findsOneWidget);
+    });
+  });
+
+  group('ChatThreadScreen video attach', () {
+    const pickerChannel = MethodChannel('plugins.flutter.io/image_picker');
+    late Directory tmp;
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      tmp = Directory.systemTemp.createTempSync('nanb_video_pick');
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pickerChannel, null);
+      tmp.deleteSync(recursive: true);
+    });
+
+    /// A sparse file of [bytes] length, so a >100 MB "video" costs no real IO.
+    String sparseVideo(int bytes) {
+      final f = File('${tmp.path}/big.mp4');
+      final raf = f.openSync(mode: FileMode.write);
+      raf.setPositionSync(bytes - 1);
+      raf.writeByteSync(0);
+      raf.closeSync();
+      return f.path;
+    }
+
+    // Regression: the send flow's `finally` hid the current snackbar, which
+    // also dismissed the "too large" error the instant it appeared, so picking
+    // an oversize video looked like nothing happened.
+    testWidgets('an oversize video shows its error and keeps it on screen',
+        (tester) async {
+      final path = sparseVideo(513 * 1024 * 1024);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pickerChannel, (call) async {
+        return call.method == 'pickVideo' ? path : null;
+      });
+      await tester.pumpWidget(_buildHarness(_oneToOneConv()));
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Attach'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Photos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Video'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      // The pick + file-length checks are real async IO; let them finish.
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(
+        find.text('Video too large (512 MB max). Try a shorter clip.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a video over 100 MB is sent through the large (chunked) path',
+        (tester) async {
+      final path = sparseVideo(101 * 1024 * 1024);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pickerChannel, (call) async {
+        return call.method == 'pickVideo' ? path : null;
+      });
+      final storage = SecureStorageInMemory();
+      final sessions = SessionRepository(storage);
+      await sessions.save(const JwtSession(
+        accountId: 'me-acc',
+        deviceId: 'my-device',
+        jwt: 'jwt',
+        username: 'me',
+      ));
+      final conv = _oneToOneConv();
+      final fake = _FakeNotifier(conversation: conv);
+      await tester.pumpWidget(
+          _buildHarness(conv, notifier: fake, sessions: sessions));
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Attach'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Photos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Video'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntilFound(tester, find.text('Send video'));
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pumpAndSettle();
+
+      expect(fake.largeVideoSources, hasLength(1));
+    });
+
+    testWidgets('a video over 100 MB is not rejected as too large',
+        (tester) async {
+      final path = sparseVideo(101 * 1024 * 1024);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pickerChannel, (call) async {
+        return call.method == 'pickVideo' ? path : null;
+      });
+      await tester.pumpWidget(_buildHarness(_oneToOneConv()));
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Attach'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Photos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Video'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)));
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(find.textContaining('too large'), findsNothing);
     });
   });
 }

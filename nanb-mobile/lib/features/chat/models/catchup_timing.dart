@@ -25,6 +25,9 @@ class CatchupTiming {
     required this.slowest,
     required this.slowestType,
     this.silentFailures = 0,
+    this.unseal = Duration.zero,
+    this.decrypt = Duration.zero,
+    this.persist = Duration.zero,
   });
 
   /// An empty drain — nothing fetched, nothing to report.
@@ -68,6 +71,17 @@ class CatchupTiming {
   /// for a day while burning ~900ms of every catchup.
   final int silentFailures;
 
+  /// Total time per receive phase; `process` minus these three is the
+  /// unattributed remainder (locks, receipts, bookkeeping).
+  final Duration unseal;
+  final Duration decrypt;
+  final Duration persist;
+
+  bool get hasPhases =>
+      unseal > Duration.zero ||
+      decrypt > Duration.zero ||
+      persist > Duration.zero;
+
   bool get isEmpty => envelopes == 0 && total == Duration.zero;
 
   /// Mean cost per envelope — the number that has to come down for a large
@@ -89,11 +103,22 @@ class CatchupTiming {
     if (slowestType.isNotEmpty) {
       parts.write(' · slowest ${_ms(slowest)} $slowestType');
     }
+    if (hasPhases) {
+      final other = process - unseal - decrypt - persist;
+      parts.write(' · per msg: unseal ${_ms(_each(unseal))}'
+          ' · decrypt ${_ms(_each(decrypt))}'
+          ' · persist ${_ms(_each(persist))}'
+          ' · other ${_ms(_each(other.isNegative ? Duration.zero : other))}');
+    }
     if (silentFailures > 0) {
       parts.write(' · $silentFailures undecryptable');
     }
     return parts.toString();
   }
+
+  Duration _each(Duration d) => envelopes == 0
+      ? Duration.zero
+      : Duration(microseconds: d.inMicroseconds ~/ envelopes);
 
   static String _ms(Duration d) {
     if (d.inMilliseconds < 1000) return '${d.inMilliseconds}ms';

@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../../core/crypto/crypto_bridge.dart';
+import '../../../core/crypto/decrypt_mls_result.dart';
 import '../../../core/crypto/mls_exceptions.dart';
+import '../../../core/crypto/models/buffered_mls_message.dart';
 import '../../../core/models/account.dart';
 import '../../../core/models/envelope.dart' as wire;
 import '../../../core/network/api_client.dart';
@@ -11,10 +13,13 @@ import '../../onboarding/session_repository.dart';
 import '../models/chat_message.dart';
 import '../models/conversation.dart';
 import '../models/conversation_kind.dart';
+import '../models/restore_contact.dart';
 import '../models/crypto_mode.dart';
 import '../models/message_control.dart';
 import '../models/message_kind.dart';
+import '../models/receive_phase.dart';
 import '../models/system_event.dart';
+import 'buffered_message_releaser.dart';
 import 'control_sender.dart';
 import 'device_cache.dart';
 import 'envelope_retry_log.dart';
@@ -22,6 +27,8 @@ import 'group_established_log.dart';
 import 'message_appender.dart';
 import 'notifier_service_host.dart';
 import 'processed_envelope_log.dart';
+import 'interrupted_decrypt_log.dart';
+import 'receive_phase_clock.dart';
 import 'rebuild_throttle.dart';
 
 /// The MLS RECEIVE engine: process Welcomes (join/adopt/replace group, with the
@@ -34,6 +41,7 @@ import 'rebuild_throttle.dart';
 /// [maybeReestablish], which re-takes the lock itself (it runs post-lock).
 class MlsReceiver {
   MlsReceiver({
+    RestoreContact? restoreContact,
     required NotifierServiceHost host,
     required CryptoBridge crypto,
     required ApiClient api,
@@ -48,14 +56,19 @@ class MlsReceiver {
         peerAccountFromOneToOneId,
     required EnvelopeRetryLog retryLog,
     required ProcessedEnvelopeLog processedLog,
+    InterruptedDecryptLog? decryptJournal,
+    Future<void> Function(String conversationId)? onLostDecrypt,
+    ReceivePhaseClock? phaseClock,
     void Function(String conversationId)? onGroupChanged,
     GroupEstablishedLog? establishedLog,
     RebuildThrottle? rebuildThrottle,
     void Function()? onDeadWelcome,
     void Function(String groupId)? onGroupLost,
     void Function(String groupId)? onGroupJoined,
-  })  : _onGroupChanged = onGroupChanged,
+  })  : _phaseClock = phaseClock,
+        _onGroupChanged = onGroupChanged,
         _establishedLog = establishedLog,
+        _restoreContact = restoreContact,
         _rebuildThrottle = rebuildThrottle,
         _onDeadWelcome = onDeadWelcome,
         _onGroupLost = onGroupLost,
@@ -63,6 +76,8 @@ class MlsReceiver {
         _host = host,
         _retryLog = retryLog,
         _processedLog = processedLog,
+        _decryptJournal = decryptJournal,
+        _onLostDecrypt = onLostDecrypt,
         _crypto = crypto,
         _api = api,
         _sessions = sessions,
@@ -78,6 +93,9 @@ class MlsReceiver {
   /// what the peer never confirmed. See [UnconfirmedMessageResender].
   final void Function(String conversationId)? _onGroupChanged;
   final GroupEstablishedLog? _establishedLog;
+
+  /// Gives a recreated 1:1 back the decisions made about its peer.
+  final RestoreContact? _restoreContact;
   final RebuildThrottle? _rebuildThrottle;
 
   /// A Welcome couldn't be opened because its key package is dead, so the rest of
@@ -109,6 +127,25 @@ class MlsReceiver {
   /// the drop threshold was unreachable and it re-drained forever.
   final EnvelopeRetryLog _retryLog;
   final ProcessedEnvelopeLog _processedLog;
+
+  /// Null where a write is on disk as soon as it returns.
+  final InterruptedDecryptLog? _decryptJournal;
+
+  /// Records that a chat's history is owed: a message was decrypted and never
+  /// saved.
+  final Future<void> Function(String conversationId)? _onLostDecrypt;
+  final ReceivePhaseClock? _phaseClock;
+
+  /// The CoreCrypto decrypt, timed under [ReceivePhase.decrypt] when a clock is
+  /// attached.
+  Future<DecryptMlsResult> _decryptInspect(wire.Envelope env) {
+    Future<DecryptMlsResult> run() => _crypto.decryptAndInspect(
+          groupId: env.conversationId,
+          ciphertext: env.ciphertext,
+        );
+    final clock = _phaseClock;
+    return clock == null ? run() : clock.measure(ReceivePhase.decrypt, run);
+  }
 
   final Map<String, int> _mlsDecryptFailures = {};
 
@@ -581,7 +618,17 @@ class MlsReceiver {
       // derive the peer from the conversation id instead.
       final session = await _sessions.current();
       final myAccountId = session?.accountId;
-      final selfSync = _deviceCache.isMyDevice(env.senderDeviceId, myDeviceId);
+      var selfSync = _deviceCache.isMyDevice(env.senderDeviceId, myDeviceId);
+      Account? sender;
+      if (!selfSync) {
+        try {
+          sender = await _api.lookupAccountByDevice(env.senderDeviceId);
+        } catch (_) {/* keep placeholder values */}
+        // The own-device list can lag (a just-linked web device that hasn't
+        // loaded it yet). The server knows whose device it is: if it is OURS,
+        // naming the sender as the peer made the chat a request from ourselves.
+        selfSync = sender != null && sender.accountId == myAccountId;
+      }
 
       var peerUsername = 'unknown';
       var peerAccountId = '';
@@ -604,18 +651,14 @@ class MlsReceiver {
             _recordPeerDisplayName(account);
           } catch (_) {/* offline — name stays 'unknown', fills in later */}
         }
-      } else {
-        try {
-          final account =
-              await _api.lookupAccountByDevice(env.senderDeviceId);
-          peerUsername = account.username;
-          peerAccountId = account.accountId;
-          peerIdentityPubKey = account.identityPubKey;
-          peerX25519PubKey = account.x25519PubKey;
-          _recordPeerDisplayName(account);
-        } catch (_) {/* keep placeholder values */}
+      } else if (sender != null) {
+        peerUsername = sender.username;
+        peerAccountId = sender.accountId;
+        peerIdentityPubKey = sender.identityPubKey;
+        peerX25519PubKey = sender.x25519PubKey;
+        _recordPeerDisplayName(sender);
       }
-      final placeholder = Conversation(
+      var placeholder = Conversation(
         id: convoId,
         peerUsername: peerUsername,
         peerAccountId: peerAccountId,
@@ -627,6 +670,16 @@ class MlsReceiver {
         cryptoMode: CryptoMode.mls,
         pending: pending,
       );
+      final restore = _restoreContact;
+      if (restore != null) {
+        placeholder = restore(
+          placeholder,
+          peerAccountId.isNotEmpty
+              ? peerAccountId
+              : _peerAccountFromOneToOneId(convoId, myAccountId ?? ''),
+          userInitiated: selfSync,
+        );
+      }
       _host.setConversation(convoId, placeholder);
       await _host.db.upsertConversation(placeholder);
       _host.notifyHost();
@@ -710,7 +763,7 @@ class MlsReceiver {
               convoId, env.senderDeviceId, myDeviceId,
               force: true)));
         }
-        await _boundUndecryptableApp(env.envelopeId);
+        await _boundUndecryptableApp(env.envelopeId, convoId);
         return;
       }
       final flipped = convo.copyWith(cryptoMode: CryptoMode.mls);
@@ -722,27 +775,27 @@ class MlsReceiver {
       _host.notifyHost();
       // Fall through — the group decrypts this envelope below.
     }
+    var decrypted = false;
     try {
-      final r = await _crypto.decryptAndInspect(
-        groupId: convoId,
-        ciphertext: env.ciphertext,
-      );
+      await _decryptJournal?.begin(env.envelopeId);
+      final r = await _decryptInspect(env);
+      decrypted = true;
       // A successful decrypt proves our group matches the sender's — clear any
       // split-brain failure streak (and this envelope's redelivery count), and
       // the discarded-Welcome tally: our group demonstrably IS the live one, so
       // the role rule is converging after all.
       _mlsDecryptFailures.remove(convoId);
       _discardedWelcomes.remove(convoId);
+      _heldForCommit.remove(env.envelopeId);
       _cancelForcedRetry(convoId);
       unawaited(_rebuildThrottle?.clear(convoId));
       unawaited(_retryLog.forget(env.envelopeId));
-      // CoreCrypto has consumed this message's key: any redelivery can only
-      // fail, so remember it (see the guard at the top of this method).
-      unawaited(_processedLog.add(env.envelopeId));
       if (r.selfRemoved) {
+        _noteProcessed(env.envelopeId);
         await _handleSelfRemoved(env, convoId);
         return;
       }
+      await _releaseBuffered(env, convo, r.buffered, myDeviceId);
       if (r.plaintext != null) {
         // Attribute the sender from the MLS credential (cryptographically
         // authenticated) instead of the transport field. Falls back to the
@@ -779,6 +832,9 @@ class MlsReceiver {
         // is skipped (it normally acks).
         await _host.ack([env.envelopeId]);
       }
+      // Only once the message is stored: CoreCrypto has consumed its key, so
+      // any redelivery can only fail (see the guard at the top of this method).
+      _noteProcessed(env.envelopeId);
       // Update epoch if changed.
       if (r.newEpoch != null && convo.mlsEpoch != r.newEpoch) {
         await _host.db
@@ -790,13 +846,44 @@ class MlsReceiver {
           _host.notifyHost();
         }
       }
+    } on MlsDuplicateMessageException {
+      _heldForCommit.remove(env.envelopeId);
+      // Already decrypted once, so its plaintext was delivered then: the same
+      // ciphertext came twice (a redelivery whose first ack was lost, or a
+      // sender's per-device retry). Says nothing about the group, so it must not
+      // count toward a rebuild, which would throw away whatever is in flight.
+      // But one this device never recorded as stored (it would have been
+      // dropped above) may be lost: decrypted out of order, or by a run that
+      // closed before saving it. Ask for the history before letting it go.
+      await _onLostDecrypt?.call(convoId);
+      _noteProcessed(env.envelopeId);
+      await _host.ack([env.envelopeId]);
+    } on MlsBufferedFutureException {
+      // Sealed to the NEXT epoch and here before its Commit: a healthy group, so
+      // no streak. CoreCrypto may hand the plaintext back with that Commit (see
+      // [_releaseBuffered]), but if it didn't keep it, this envelope is the only
+      // copy, so it stays unacked and opens normally on its redelivery once the
+      // Commit is in. Whatever that redelivery says is not split brain either.
+      _heldForCommit.add(env.envelopeId);
     } catch (e) {
+      if (!decrypted) {
+        // CoreCrypto reports a second decrypt after a restart as a plain
+        // failure, not a duplicate. That is a lost message, not a broken group.
+        if (await _recoverIfInterrupted(env)) return;
+        // Otherwise the key was not consumed: nothing to remember.
+        unawaited(_decryptJournal?.settle(env.envelopeId));
+      }
+      if (_heldForCommit.remove(env.envelopeId)) {
+        // Released with the Commit already, so CoreCrypto won't open it again.
+        await _host.ack([env.envelopeId]);
+        return;
+      }
       // log + drop; common on replay, malformed payload, etc.
       // ignore: avoid_print
       print('mls_application decrypt error for convo $convoId: $e; dropping');
       if (convo.kind == ConversationKind.group) {
         await _onGroupDecryptFailure(env, e);
-        await _boundUndecryptableApp(env.envelopeId);
+        await _boundUndecryptableApp(env.envelopeId, convoId);
         return;
       }
       // Repeated failures from a real peer mean our group diverged (split
@@ -838,8 +925,54 @@ class MlsReceiver {
         }
       }
       // ...and bound this envelope's redelivery (sealed to a dead epoch).
-      await _boundUndecryptableApp(env.envelopeId);
+      await _boundUndecryptableApp(env.envelopeId, convoId);
     }
+  }
+
+  /// When an earlier run decrypted [env] and closed before saving it, records
+  /// the history request, then acks. Returns whether that was the case.
+  Future<bool> _recoverIfInterrupted(wire.Envelope env) async {
+    final journal = _decryptJournal;
+    if (journal == null || !await journal.wasInterrupted(env.envelopeId)) {
+      return false;
+    }
+    await _onLostDecrypt?.call(env.conversationId);
+    _noteProcessed(env.envelopeId);
+    await _host.ack([env.envelopeId]);
+    return true;
+  }
+
+  void _noteProcessed(String envelopeId) {
+    unawaited(_processedLog.add(envelopeId));
+    final journal = _decryptJournal;
+    if (journal != null) unawaited(journal.settle(envelopeId));
+  }
+
+  /// Application envelopes answered "buffered for a later Commit" and left
+  /// unacked for redelivery. See the [MlsBufferedFutureException] branch of
+  /// [onApplication].
+  final Set<String> _heldForCommit = {};
+
+  /// Shows the messages a Commit released (see [BufferedMessageReleaser]). On a
+  /// 1:1 a buffered message gets the same sender check as a live one: MLS only
+  /// proves SOME member wrote it.
+  Future<void> _releaseBuffered(wire.Envelope commitEnv, Conversation convo,
+      List<BufferedMlsMessage> buffered, String myDeviceId) async {
+    if (buffered.isEmpty) return;
+    final allowed = <BufferedMlsMessage>[];
+    for (final b in buffered) {
+      final sender = b.senderClientId;
+      if (sender != null &&
+          convo.kind == ConversationKind.oneToOne &&
+          await _isForeignSender(convo, sender, myDeviceId)) {
+        continue;
+      }
+      allowed.add(b);
+    }
+    await BufferedMessageReleaser(
+      append: (env, plaintext) => _appender.append(
+          env: env, myDeviceId: myDeviceId, plaintext: plaintext),
+    ).release(commitEnv, allowed);
   }
 
   /// A peer told us over ratchet it can't use our group. Detached, as this runs
@@ -884,14 +1017,18 @@ class MlsReceiver {
       return;
     }
     try {
-      final r = await _crypto.decryptAndInspect(
-        groupId: convoId,
-        ciphertext: env.ciphertext,
-      );
+      final r = await _decryptInspect(env);
       if (r.selfRemoved) {
         await _handleSelfRemoved(env, convoId);
         return;
       }
+      await _releaseBuffered(env, convo, r.buffered, await _host.selfDeviceId());
+      try {
+        // ignore: avoid_print
+        print('handshake ${env.envelopeId} from ${env.senderDeviceId} applied: '
+            'epoch ${convo.mlsEpoch}->${r.newEpoch} members='
+            '${await _crypto.groupMemberDeviceIds(convoId)}');
+      } catch (_) {/* diagnostics only */}
       if (r.newEpoch != null && convo.mlsEpoch != r.newEpoch) {
         await _host.db
             .updateConversationGroupFields(convoId, mlsEpoch: r.newEpoch);
@@ -903,7 +1040,10 @@ class MlsReceiver {
         }
       }
       await _host.ack([env.envelopeId]);
-    } catch (_) {/* log + drop */}
+    } catch (e) {
+      // ignore: avoid_print
+      print('handshake ${env.envelopeId} from ${env.senderDeviceId} failed: $e');
+    }
   }
 
   /// Deterministic split-brain re-establishment: wipe the diverged local group,
@@ -921,6 +1061,8 @@ class MlsReceiver {
     final convo = _host.conversation(convoId);
     if (convo == null || convo.kind != ConversationKind.oneToOne) return;
     if (convo.peerAccountId.isEmpty) return;
+    // No rebuild traffic towards someone we haven't accepted or have blocked.
+    if (convo.pending || convo.blocked) return;
     // A copy of our OWN message relayed from a sibling device that we can't
     // decrypt isn't split brain — don't re-key on self-sync.
     if (await _deviceCache.isMyDeviceWarm(senderDeviceId, myDeviceId)) return;
@@ -1173,7 +1315,8 @@ class MlsReceiver {
   /// Counts one decrypt failure for an MLS application [envelopeId] and, once it
   /// has failed [_maxUndecryptableRedeliveries] times, acks+drops it so it stops
   /// redelivering forever. Best-effort.
-  Future<void> _boundUndecryptableApp(String envelopeId) async {
+  Future<void> _boundUndecryptableApp(
+      String envelopeId, String conversationId) async {
     // DURABLE count: this used to live in an in-memory map that reset on every
     // app start, and a poison envelope fails exactly ONCE PER LAUNCH — so the
     // threshold was unreachable and the envelope was re-fetched and
@@ -1182,6 +1325,7 @@ class MlsReceiver {
     // tax that grows as more poison accumulates.
     final n = await _retryLog.recordFailure(envelopeId);
     if (n >= _maxUndecryptableRedeliveries) {
+      await _onLostDecrypt?.call(conversationId);
       await _retryLog.forget(envelopeId);
       try {
         await _host.ack([envelopeId]);

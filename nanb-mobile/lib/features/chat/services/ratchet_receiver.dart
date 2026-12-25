@@ -7,11 +7,13 @@ import '../models/chat_message.dart';
 import '../models/conversation.dart';
 import '../models/crypto_mode.dart';
 import '../models/message_kind.dart';
+import '../models/receive_phase.dart';
 import '../models/system_event.dart';
 import 'device_cache.dart';
 import 'message_appender.dart';
 import 'notifier_service_host.dart';
 import 'ratchet_core.dart';
+import 'receive_phase_clock.dart';
 
 /// The v1 (pre-MLS) ratchet RECEIVE path — the inbound counterpart to
 /// [RatchetCore]: resolve the per-sender ratchet, decrypt a text_legacy
@@ -30,7 +32,9 @@ class RatchetReceiver {
     required Future<void> Function(wire.Envelope) appendUnknownPeerEnvelope,
     required Future<void> Function(Conversation) warmDeviceCaches,
     required Future<void> Function(String, String, String) requestReestablish,
-  })  : _host = host,
+    ReceivePhaseClock? phaseClock,
+  })  : _phaseClock = phaseClock,
+        _host = host,
         _crypto = crypto,
         _ratchetCore = ratchetCore,
         _deviceCache = deviceCache,
@@ -40,6 +44,7 @@ class RatchetReceiver {
         _warmDeviceCaches = warmDeviceCaches,
         _requestReestablish = requestReestablish;
 
+  final ReceivePhaseClock? _phaseClock;
   final NotifierServiceHost _host;
   final CryptoBridge _crypto;
   final RatchetCore _ratchetCore;
@@ -106,18 +111,22 @@ class RatchetReceiver {
     }
     DecryptResult? decrypted;
     try {
-      decrypted = await _crypto.decryptMessage(
-        state: cryptoState,
-        ciphertext: env.ciphertext,
-      );
+      Future<DecryptResult> run() => _crypto.decryptMessage(
+            state: cryptoState,
+            ciphertext: env.ciphertext,
+          );
+      final clock = _phaseClock;
+      decrypted =
+          await (clock == null ? run() : clock.measure<DecryptResult>(ReceivePhase.decrypt, run));
     } catch (e) {
       // Decrypt failed. For the primary '' ratchet, attempt re-key recovery (a
       // peer that wiped its device + restored from the same phrase re-seeds a
       // fresh chain at counter 0; the unchanged X25519 lets us realign — see
-      // [_tryRecoverRatchet]). Device-keyed ratchets just drop on failure.
+      // [_tryRecoverRatchet]). A device-keyed ratchet gets the same recovery
+      // from that device's own key ([_tryRecoverDeviceRatchet]).
       decrypted = isPrimarySender
           ? await _tryRecoverRatchet(convo, env, cryptoState)
-          : null;
+          : await _tryRecoverDeviceRatchet(convo, env, cryptoState);
       if (decrypted == null) {
         // Tampered, corrupt, skip-window exceeded, or not a peer reset — drop
         // it, leaving the on-disk ratchet untouched. Logged (without plaintext/
@@ -217,6 +226,28 @@ class RatchetReceiver {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Recovers a device-keyed ratchet whose sender started its chain over: a
+  /// sibling (or second peer phone) that lost its group drops back to ratchet and
+  /// re-seeds at counter 0, while we still hold the chain from an earlier ratchet
+  /// period. Without this every such message was dropped and stayed unacked,
+  /// seen 2026-11-07 when a web tab couldn't read any ratchet message from a
+  /// phone on the same account. Self-authenticating like [_tryRecoverRatchet],
+  /// and recv-only: our send chain to that device is kept.
+  Future<DecryptResult?> _tryRecoverDeviceRatchet(
+    Conversation convo,
+    wire.Envelope env,
+    ConversationCryptoState current,
+  ) async {
+    final fresh = await _decryptOnFreshRatchet(convo, env);
+    if (fresh == null) return null;
+    final recvOnly = fresh.newState.copyWith(
+      sendCounter: current.sendCounter,
+      sendChainKey: current.sendChainKey,
+      peerDeviceId: current.peerDeviceId,
+    );
+    return DecryptResult(plaintext: fresh.plaintext, newState: recvOnly);
   }
 
   /// Resolves the ratchet to decrypt an inbound text_legacy envelope from

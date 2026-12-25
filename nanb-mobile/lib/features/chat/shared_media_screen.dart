@@ -7,7 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
-import '../../app/theme.dart';
+import '../../app/inter_style.dart';
 import 'file_opener.dart';
 import 'media_file_opener.dart';
 import 'models/chat_message.dart';
@@ -120,7 +120,12 @@ class _SharedMediaScreenState extends ConsumerState<SharedMediaScreen> {
           .replaceFirst(':conversationId', m.conversationId)
           .replaceFirst(':envelopeId', m.envelopeId));
     } else if (bytes != null) {
-      ImageViewerScreen.open(context, bytes);
+      ImageViewerScreen.open(
+        context,
+        bytes,
+        filename: m.mediaFilename,
+        envelopeId: m.envelopeId,
+      );
     }
   }
 
@@ -151,10 +156,10 @@ class _SharedMediaScreenState extends ConsumerState<SharedMediaScreen> {
         link.url,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: monoStyle(fontSize: 11, color: t.textMuted),
+        style: interStyle(fontSize: 11, color: t.textMuted),
       ),
       trailing: Text(_date(link.message),
-          style: monoStyle(fontSize: 10, color: t.textFaint)),
+          style: interStyle(fontSize: 10, color: t.textFaint)),
       onTap: () => confirmAndOpenLink(
         context,
         link.url.startsWith('www.') ? 'https://${link.url}' : link.url,
@@ -179,7 +184,7 @@ class _SharedMediaScreenState extends ConsumerState<SharedMediaScreen> {
           ),
           subtitle: Text(
             '${_size(m.mediaSize ?? 0)} · ${_date(m)}',
-            style: monoStyle(fontSize: 11, color: t.textMuted),
+            style: interStyle(fontSize: 11, color: t.textMuted),
           ),
           onTap: () => _openFile(m),
         );
@@ -234,6 +239,6 @@ class _Empty extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Center(
-        child: Text(text, style: monoStyle(fontSize: 13, color: t.textMuted)),
+        child: Text(text, style: interStyle(fontSize: 13, color: t.textMuted)),
       );
 }

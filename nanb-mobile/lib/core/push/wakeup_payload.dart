@@ -31,6 +31,9 @@ class WakeupPayload {
 
   bool get isCall => pushKind == PushKind.call;
 
+  /// A "stop ringing" wakeup (see [PushKind.callCancel]).
+  bool get isCallCancel => pushKind == PushKind.callCancel;
+
   /// A control/protocol-only wakeup (see [PushKind.silent]) — wakes the device
   /// for housekeeping but must not raise a visible "new message" banner.
   bool get isSilent => pushKind == PushKind.silent;

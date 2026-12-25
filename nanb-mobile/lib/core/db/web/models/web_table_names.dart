@@ -5,6 +5,8 @@ abstract final class WebTableNames {
   static const groupMembers = 'group_members';
   static const cryptoStates = 'conversation_crypto_states';
   static const deletedGroups = 'deleted_groups';
+  static const topics = 'topics';
+  static const pendingPlacements = 'pending_placements';
 
   static const all = <String>[
     conversations,
@@ -12,5 +14,7 @@ abstract final class WebTableNames {
     groupMembers,
     cryptoStates,
     deletedGroups,
+    topics,
+    pendingPlacements,
   ];
 }

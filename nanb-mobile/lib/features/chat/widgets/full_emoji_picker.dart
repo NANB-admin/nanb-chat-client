@@ -1,8 +1,11 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
 import '../models/emoji_category.dart';
 import 'emoji_category_grid_view.dart';
+import 'emoji_search_view.dart';
 
 /// Opens the full emoji catalogue as a modal sheet and resolves with the emoji
 /// the user taps, or null if they dismiss it without picking. Used by the
@@ -26,10 +29,15 @@ class FullEmojiPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DesignTokens.of(context);
-    final height = MediaQuery.of(context).size.height * 0.6;
+    final screen = MediaQuery.sizeOf(context).height;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    // Shrinks and lifts the sheet above the keyboard opened by search.
+    final height = min(screen * 0.6, screen - keyboard - 80);
     return DefaultTabController(
-      length: kEmojiCategories.length,
+      length: kEmojiCategories.length + 1,
+      initialIndex: 1,
       child: Container(
+        margin: EdgeInsets.only(bottom: keyboard),
         height: height,
         decoration: BoxDecoration(
           color: t.surface,
@@ -57,6 +65,10 @@ class FullEmojiPicker extends StatelessWidget {
                 unselectedLabelColor: t.textMuted,
                 indicatorColor: t.accent,
                 tabs: [
+                  const Tab(
+                    key: ValueKey('emoji-search-tab'),
+                    child: Icon(Icons.search, size: 20),
+                  ),
                   for (final c in kEmojiCategories)
                     Tab(
                       child: Text(c.icon, style: const TextStyle(fontSize: 18)),
@@ -66,6 +78,9 @@ class FullEmojiPicker extends StatelessWidget {
               Expanded(
                 child: TabBarView(
                   children: [
+                    EmojiSearchView(
+                      onTap: (emoji) => Navigator.of(context).pop(emoji),
+                    ),
                     for (final c in kEmojiCategories)
                       EmojiCategoryGridView(
                         category: c,

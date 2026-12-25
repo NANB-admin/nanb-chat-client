@@ -32,6 +32,13 @@ void registerOpenSourceNotices() {
       'in nanb-mobile/assets/fonts/ of the source repository.',
     );
     yield const LicenseEntryWithLineBreaks(
+      ['Noto Naskh Arabic'],
+      'Noto Naskh Arabic (c) The Noto Project Authors, '
+      'https://github.com/notofonts/arabic\n\n'
+      'Licensed under the SIL Open Font License 1.1. The full text is in '
+      'nanb-mobile/assets/fonts/ of the source repository.',
+    );
+    yield const LicenseEntryWithLineBreaks(
       ['Roboto'],
       'Roboto Copyright 2011 Google Inc., https://github.com/googlefonts/roboto\n\n'
       'Licensed under the Apache License, Version 2.0.',

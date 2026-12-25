@@ -33,23 +33,29 @@ void main() {
       (tester) async {
     await tester.pumpWidget(_host(_msg()));
 
-    expect(find.text('Photo · View once'), findsOneWidget);
+    expect(find.text('View once photo'), findsOneWidget);
     expect(find.text('never shown'), findsNothing);
   });
 
   testWidgets('an opened one says Opened', (tester) async {
     await tester.pumpWidget(_host(_msg(openedAt: DateTime.utc(2026))));
 
-    expect(find.text('Opened'), findsOneWidget);
+    expect(find.text('Opened · 10:00'), findsOneWidget);
   });
 
   testWidgets('tapping it opens it', (tester) async {
     var opened = 0;
     await tester.pumpWidget(_host(_msg(), onOpen: () => opened++));
 
-    await tester.tap(find.byType(ViewOnceBubble));
+    await tester.tap(find.text('View once photo'));
 
     expect(opened, 1);
+  });
+
+  testWidgets('one that can be opened says to tap it', (tester) async {
+    await tester.pumpWidget(_host(_msg(), onOpen: () {}));
+
+    expect(find.text('Tap to open · 10:00'), findsOneWidget);
   });
 
   test('a text message is labelled as a message', () {
@@ -61,7 +67,6 @@ void main() {
       (tester) async {
     await tester.pumpWidget(_host(_msg(mine: true, failed: true)));
 
-    expect(find.text('Photo · View once'), findsOneWidget);
     expect(find.text('Not sent · Tap to retry'), findsOneWidget);
   });
 }

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/design_tokens.dart';
-import '../../../app/theme.dart';
+import 'bubble_style.dart';
 
 /// File-attachment bubble. Renders a file icon + filename + size + AES-GCM
 /// badge. Tapping invokes [onTap] (the chat-thread screen triggers a
@@ -52,14 +52,13 @@ class MessageBubbleFile extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 3),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.78,
+            maxWidth: BubbleStyle.maxWidth(context),
           ),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BubbleStyle.radius(mine: mine),
             border: Border.all(color: mine ? Colors.transparent : t.bubbleInBorder),
           ),
           child: Column(
@@ -98,18 +97,22 @@ class MessageBubbleFile extends StatelessWidget {
                       children: [
                         Icon(Icons.lock, size: 10, color: fg.withValues(alpha: 0.65)),
                         const SizedBox(width: 3),
-                        Text(
-                          'AES-GCM · $size',
-                          style: monoStyle(
-                            fontSize: 10,
-                            color: fg.withValues(alpha: 0.65),
-                            letterSpacing: 0.3,
+                        Flexible(
+                          child: Text(
+                            'AES-GCM · $size',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: fg.withValues(alpha: 0.65),
+                              letterSpacing: 0.3,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Text(
                           time,
-                          style: monoStyle(
+                          style: TextStyle(
                             fontSize: 10,
                             color: fg.withValues(alpha: 0.65),
                             letterSpacing: 0.3,

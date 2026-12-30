@@ -140,10 +140,9 @@ void main() {
     );
   });
 
-  testWidgets('the overflow button opens settings', (tester) async {
+  testWidgets('the header has no overflow button', (tester) async {
     await pumpHome(tester);
-    await tap(tester, find.byTooltip('More'));
-    expect(find.text('SETTINGS'), findsOneWidget);
+    expect(find.byTooltip('More'), findsNothing);
   });
 
   testWidgets('a captured photo goes to the share-target screen',

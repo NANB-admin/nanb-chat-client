@@ -2,8 +2,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/core/models/incoming_share.dart';
 import 'package:nanb_chat/core/models/shared_attachment.dart';
 import 'package:nanb_chat/features/chat/models/chat_message.dart';
+import 'package:nanb_chat/features/chat/services/media_chunk_source.dart';
 import 'package:nanb_chat/features/chat/services/share_dispatcher.dart';
 import 'package:nanb_chat/features/chat/services/share_send_target.dart';
+
+class _FakeSource implements MediaChunkSource {
+  @override
+  Future<int> length() async => 200 * 1024 * 1024;
+
+  @override
+  Future<List<int>> read(int start, int end) async => const [];
+
+  @override
+  Future<void> release() async {}
+}
 
 /// Records which send path a share took, standing in for the notifier.
 class _FakeTarget implements ShareSendTarget {
@@ -46,6 +58,21 @@ class _FakeTarget implements ShareSendTarget {
     videos.add((bytes: videoBytes, mime: mimeType, caption: caption));
   }
 
+  final List<({String conversationId, String mime, String caption})>
+      largeVideos = [];
+
+  @override
+  Future<void> sendLargeVideo({
+    required String conversationId,
+    required String myDeviceId,
+    required MediaChunkSource source,
+    required String mimeType,
+    String caption = '',
+  }) async {
+    largeVideos
+        .add((conversationId: conversationId, mime: mimeType, caption: caption));
+  }
+
   @override
   Future<void> sendFile({
     required String conversationId,
@@ -82,6 +109,51 @@ void main() {
       );
 
   setUp(() => target = _FakeTarget());
+
+  group('video too large for one media object', () {
+    const share = IncomingShare(
+      text: 'trip',
+      attachments: [
+        SharedAttachment(
+            path: '/cache/v.mp4', mimeType: 'video/mp4', filename: 'v.mp4'),
+      ],
+    );
+    late List<String> loaded;
+
+    ShareDispatcher dispatcher() => ShareDispatcher(
+          target,
+          loadFile: (path) async {
+            loaded.add(path);
+            return null;
+          },
+          openLargeVideo: (path) async => _FakeSource(),
+        );
+
+    setUp(() => loaded = []);
+
+    test('is sent through the chunked path to every recipient', () async {
+      await dispatcher().deliverToAll(
+        share: share,
+        conversationIds: const ['c1', 'c2'],
+        myDeviceId: 'dev-1',
+      );
+
+      expect(target.largeVideos, const [
+        (conversationId: 'c1', mime: 'video/mp4', caption: 'trip'),
+        (conversationId: 'c2', mime: 'video/mp4', caption: 'trip'),
+      ]);
+    });
+
+    test('is never loaded into memory', () async {
+      await deliver(dispatcher(), share);
+
+      expect(loaded, isEmpty);
+    });
+
+    test('counts as delivered', () async {
+      expect(await deliver(dispatcher(), share), 1);
+    });
+  });
 
   group('deliverToAll', () {
     test('sends shared text once per recipient', () async {

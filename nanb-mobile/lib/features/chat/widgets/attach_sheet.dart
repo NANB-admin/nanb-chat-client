@@ -11,7 +11,7 @@ enum AttachAction { takePhoto, recordVideo, photo, video, file, sticker }
 enum _Page { share, photos, camera }
 
 /// The "Share" sheet opened from the composer. Returns the selected
-/// [AttachAction] or null on dismiss. Photos and Camera open a second page to
+/// [AttachAction] or null on dismiss. Gallery and Camera open a second page to
 /// choose between a photo and a video.
 class AttachSheet extends StatefulWidget {
   const AttachSheet({super.key});
@@ -40,7 +40,7 @@ class _AttachSheetState extends State<AttachSheet> {
 
   List<Widget> get _tiles => switch (_page) {
         _Page.share => [
-            _open('photo', 'Photos', _Page.photos),
+            _open('photo', 'Gallery', _Page.photos),
             _open('camera', 'Camera', _Page.camera),
             _choice('document', 'Documents', AttachAction.file),
             _choice('stickers', 'Stickers', AttachAction.sticker),
@@ -60,7 +60,7 @@ class _AttachSheetState extends State<AttachSheet> {
     return AppSheet(
       title: switch (_page) {
         _Page.share => 'Share',
-        _Page.photos => 'Photos',
+        _Page.photos => 'Gallery',
         _Page.camera => 'Camera',
       },
       onBack: _page == _Page.share

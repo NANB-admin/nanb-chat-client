@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../app/design_tokens.dart';
 
 /// The composer panel's sized box. Keyboard-high by default; while one of the
-/// [tallTabs] (GIFs, search) is selected it grows so more than a single row of
+/// [tallTabs] (stickers, GIFs, search) is selected it grows so more than a single row of
 /// results is visible, without pushing the composer off screen.
 class EmojiPanelFrame extends StatelessWidget {
   const EmojiPanelFrame({

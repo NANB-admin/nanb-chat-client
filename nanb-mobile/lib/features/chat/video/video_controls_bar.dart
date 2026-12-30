@@ -62,15 +62,15 @@ class _VideoControlsBarState extends State<VideoControlsBar> {
                     min: 0,
                     max: totalMs > 0 ? totalMs : 1.0,
                     value: posMs,
+                    // Seeking on every movement makes the decoder thrash, and
+                    // on a streamed video starts a download per position: only
+                    // the thumb moves until the finger lifts.
                     onChangeStart: (v) {
                       _wasPlayingBeforeDrag = value.isPlaying;
                       c.pause();
                       setState(() => _dragMs = v);
                     },
-                    onChanged: (v) {
-                      setState(() => _dragMs = v);
-                      c.seekTo(Duration(milliseconds: v.round()));
-                    },
+                    onChanged: (v) => setState(() => _dragMs = v),
                     onChangeEnd: (v) async {
                       await c.seekTo(Duration(milliseconds: v.round()));
                       if (mounted) setState(() => _dragMs = null);

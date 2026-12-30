@@ -102,6 +102,7 @@ class _FakeNotifier extends ChangeNotifier implements ConversationsNotifier {
     required String mimeType,
     String caption = '',
     bool viewOnce = false,
+    bool forwarded = false,
   }) async {
     largeVideoSources.add(source);
   }
@@ -1086,7 +1087,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Attach'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Photos'));
+      await tester.tap(find.text('Gallery'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Video'));
       await tester.pump();
@@ -1126,7 +1127,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Attach'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Photos'));
+      await tester.tap(find.text('Gallery'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Video'));
       await tester.pump();
@@ -1153,7 +1154,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Attach'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Photos'));
+      await tester.tap(find.text('Gallery'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Video'));
       await tester.pump();

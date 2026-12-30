@@ -1407,7 +1407,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         _showError('No active session.');
         return;
       }
-      if (videoBytes > ChunkedMediaLimits.maxSingleBlobBytes) {
+      if (ChunkedMediaLimits.sendsChunked(videoBytes, viewOnce: _viewOnce)) {
         // Large video: hand over the picked file itself; it is read in chunks
         // as it uploads, never fully into memory.
         await ref.read(conversationsProvider).sendLargeVideo(

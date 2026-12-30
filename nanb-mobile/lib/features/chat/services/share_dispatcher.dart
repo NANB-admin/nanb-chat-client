@@ -2,7 +2,11 @@ import 'dart:io';
 
 import '../../../core/models/incoming_share.dart';
 import '../../../core/models/shared_attachment.dart';
+import '../models/chunked_media_limits.dart';
+import 'file_chunk_source.dart';
+import 'media_chunk_source.dart';
 import 'share_send_target.dart';
+import 'shared_chunk_source.dart';
 
 /// Loads the bytes of one OS-supplied share temp file, or null when it can't
 /// be sent (missing, unreadable, or over the server's media ceiling).
@@ -14,6 +18,10 @@ import 'share_send_target.dart';
 /// (encrypted) for retry — see `PendingUploadStaging`.
 typedef SharedFileLoader = Future<List<int>?> Function(String path);
 
+/// Opens a shared video that is too large to send as one media object as a
+/// chunk source, or returns null when [path] should be loaded normally.
+typedef LargeVideoOpener = Future<MediaChunkSource?> Function(String path);
+
 /// Delivers an [IncomingShare] into one conversation through the ordinary
 /// end-to-end-encrypted send paths.
 ///
@@ -22,11 +30,16 @@ typedef SharedFileLoader = Future<List<int>?> Function(String path);
 /// a different way of choosing the content, never a different way of sending
 /// it.
 class ShareDispatcher {
-  ShareDispatcher(this._target, {SharedFileLoader? loadFile})
-      : _loadFile = loadFile ?? _readAndDiscard;
+  ShareDispatcher(
+    this._target, {
+    SharedFileLoader? loadFile,
+    LargeVideoOpener? openLargeVideo,
+  })  : _loadFile = loadFile ?? _readAndDiscard,
+        _openLargeVideo = openLargeVideo ?? _openIfLarge;
 
   final ShareSendTarget _target;
   final SharedFileLoader _loadFile;
+  final LargeVideoOpener _openLargeVideo;
 
   /// The server caps encrypted media at `NANB_MEDIA_MAX_SIZE_MB=100`; matches
   /// the in-thread attach flow so a share can't fail late in the upload.
@@ -55,17 +68,25 @@ class ShareDispatcher {
   ///
   /// Each attachment is read (and its OS temp copy deleted) exactly ONCE up
   /// front, then reused for every recipient — reading per recipient would find
-  /// the file already discarded for all but the first. Returns messages sent
-  /// per conversation id.
+  /// the file already discarded for all but the first. A large video is instead
+  /// streamed from its temp copy, which is deleted once every upload is done.
+  /// Returns messages sent per conversation id.
   Future<Map<String, int>> deliverToAll({
     required IncomingShare share,
     required List<String> conversationIds,
     required String myDeviceId,
   }) async {
-    final loaded = <_LoadedAttachment>[
-      for (final a in share.attachments)
-        _LoadedAttachment(a, await _loadFile(a.path)),
-    ];
+    final loaded = <_LoadedAttachment>[];
+    for (final a in share.attachments) {
+      final large = a.mimeType.startsWith('video/')
+          ? await _openLargeVideo(a.path)
+          : null;
+      loaded.add(large == null
+          ? _LoadedAttachment(a, bytes: await _loadFile(a.path))
+          : _LoadedAttachment(a,
+              largeVideo:
+                  SharedChunkSource(large, holders: conversationIds.length)));
+    }
     final result = <String, int>{};
     for (final id in conversationIds) {
       result[id] = await _deliverLoaded(
@@ -99,7 +120,17 @@ class ShareDispatcher {
       sent++;
     }
     for (final item in loaded) {
-      if (await _sendAttachment(
+      final large = item.largeVideo;
+      if (large != null) {
+        await _target.sendLargeVideo(
+          conversationId: conversationId,
+          myDeviceId: myDeviceId,
+          source: large,
+          mimeType: item.attachment.mimeType,
+          caption: caption,
+        );
+        sent++;
+      } else if (await _sendAttachment(
         attachment: item.attachment,
         bytes: item.bytes,
         caption: caption,
@@ -187,6 +218,18 @@ class ShareDispatcher {
     }
   }
 
+  /// Default [LargeVideoOpener]: a video big enough to be sent in pieces (and
+  /// within the chunked cap) is streamed from its file rather than loaded.
+  static Future<MediaChunkSource?> _openIfLarge(String path) async {
+    final file = File(path);
+    if (!await file.exists()) return null;
+    final size = await file.length();
+    return ChunkedMediaLimits.sendsChunked(size) &&
+            size <= ChunkedMediaLimits.maxTotalBytes
+        ? FileChunkSource(file)
+        : null;
+  }
+
   static Future<void> _discard(File file) async {
     try {
       await file.delete();
@@ -197,11 +240,13 @@ class ShareDispatcher {
   }
 }
 
-/// An attachment together with its bytes, read once and shared by every
-/// recipient of a multi-target share. Null bytes = unreadable / oversize.
+/// An attachment together with its content, read once and shared by every
+/// recipient of a multi-target share: either its bytes or, for a large video, a
+/// chunk source. Both null = unreadable / oversize.
 class _LoadedAttachment {
-  const _LoadedAttachment(this.attachment, this.bytes);
+  const _LoadedAttachment(this.attachment, {this.bytes, this.largeVideo});
 
   final SharedAttachment attachment;
   final List<int>? bytes;
+  final MediaChunkSource? largeVideo;
 }

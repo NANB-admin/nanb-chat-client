@@ -32,6 +32,8 @@ object IncomingShareStore {
     /** Subdirectory of the app cache holding the copies handed to Dart. */
     private const val CACHE_DIR = "incoming_share"
 
+    private const val STALE_AFTER_MS = 24L * 60 * 60 * 1000
+
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
@@ -88,6 +90,7 @@ object IncomingShareStore {
         }
         val appContext = context.applicationContext
         io.execute {
+            sweepStaleCopies(appContext)
             // A stream we can't read is dropped rather than failing the whole
             // share — the rest (and any text) still reaches the user's chat.
             val attachments = uris.mapNotNull { copyToCache(appContext, it) }
@@ -97,6 +100,17 @@ object IncomingShareStore {
             )
             main.post { onReady(payload) }
         }
+    }
+
+    /**
+     * Removes plaintext copies a previous share left behind (a large video whose
+     * upload never finished, or a share that was cancelled).
+     */
+    private fun sweepStaleCopies(context: Context) {
+        val cutoff = System.currentTimeMillis() - STALE_AFTER_MS
+        File(context.cacheDir, CACHE_DIR).listFiles()
+            ?.filter { it.lastModified() < cutoff }
+            ?.forEach { it.delete() }
     }
 
     /**

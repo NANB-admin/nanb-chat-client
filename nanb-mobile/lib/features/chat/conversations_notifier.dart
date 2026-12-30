@@ -117,7 +117,10 @@ import 'services/group_roster_authority.dart';
 import 'services/sealed_inner_type_policy.dart';
 import 'services/chunked_media_downloader.dart';
 import 'services/chunked_media_uploader.dart';
+import 'models/chunked_media_limits.dart';
 import 'services/media_cache.dart';
+import 'services/bytes_chunk_source.dart';
+import 'services/whole_media_loader.dart';
 import 'services/media_chunk_source.dart';
 import 'services/chunk_range_reader.dart';
 import 'services/local_media_stream_server.dart';
@@ -152,6 +155,7 @@ import 'services/incoming_chime.dart';
 import 'services/upload_worker.dart';
 import '../calls/models/call_signal.dart';
 import 'services/delete_sync_service.dart';
+import 'services/media_deletion_service.dart';
 import 'services/group_avatar_service.dart';
 import 'services/group_departure_service.dart';
 import 'services/group_departure_store.dart';
@@ -427,6 +431,9 @@ class ConversationsNotifier extends ChangeNotifier
     fanoutRecipients: _mlsFanoutRecipients,
     settleDelay: () => resendSettleDelay,
   );
+
+  late final MediaDeletionService _mediaDeletion =
+      MediaDeletionService(api: _api, storage: _secureStorage);
 
   late final GroupEstablishedLog _groupEstablished =
       GroupEstablishedLog(storage: _secureStorage);
@@ -843,6 +850,8 @@ class ConversationsNotifier extends ChangeNotifier
       // once connect() finishes. Also lets reconcile's own authed calls carry
       // the token.
       _api.setBearerToken(session.jwt);
+      // Media deletions that couldn't reach the server last time.
+      unawaited(_mediaDeletion.flush());
       // Re-arm the catchup gate for this connection: until the first catchup
       // succeeds, a null conversation reads as "still loading" (a pushed brand-
       // new conversation has no local row until catchup delivers it), so a
@@ -2525,6 +2534,7 @@ class ConversationsNotifier extends ChangeNotifier
   /// loads the file: [source] is read in chunks while uploading, so the optimistic
   /// bubble carries no bytes (and nothing is staged or cached in memory).
   /// Recipients get the same message as for any video.
+  @override
   Future<void> sendLargeVideo({
     required String conversationId,
     required String myDeviceId,
@@ -2532,6 +2542,7 @@ class ConversationsNotifier extends ChangeNotifier
     required String mimeType,
     String caption = '',
     bool viewOnce = false,
+    bool forwarded = false,
   }) async {
     final outboxId = await _insertOptimisticMessage(
       conversationId: conversationId,
@@ -2541,6 +2552,7 @@ class ConversationsNotifier extends ChangeNotifier
       uploading: true,
       mediaMime: mimeType,
       viewOnce: viewOnce,
+      forwarded: forwarded,
     );
     final upload = PendingUpload(
       outboxId: outboxId,
@@ -2551,6 +2563,7 @@ class ConversationsNotifier extends ChangeNotifier
       session: ChunkedUploadSession(key: MediaCipher.newKey()),
       mimeType: mimeType,
       bodyForUI: caption,
+      forwarded: forwarded,
     );
     _largeUploads[outboxId] = upload;
     _uploadWorker.enqueue(upload);
@@ -2821,6 +2834,8 @@ class ConversationsNotifier extends ChangeNotifier
             allPeerDevices: true);
       } catch (_) {/* still delete locally below */}
     }
+    // Gone for everyone, so the server copy of its media goes too.
+    unawaited(_mediaDeletion.delete(target));
     await deleteMessageLocal(conversationId, target);
   }
 
@@ -2874,7 +2889,7 @@ class ConversationsNotifier extends ChangeNotifier
       case MessageKind.file:
         List<int>? bytes;
         try {
-          bytes = await mediaBytesFor(source);
+          bytes = await mediaWholeBytesFor(source);
         } catch (_) {
           return false; // download failed — surface as "couldn't forward"
         }
@@ -2893,6 +2908,17 @@ class ConversationsNotifier extends ChangeNotifier
               filename: source.mediaFilename,
             );
           case MessageKind.video:
+            if (ChunkedMediaLimits.sendsChunked(bytes.length)) {
+              await sendLargeVideo(
+                conversationId: targetConversationId,
+                myDeviceId: myDeviceId,
+                source: BytesChunkSource(bytes),
+                mimeType: mime,
+                caption: source.body,
+                forwarded: true,
+              );
+              break;
+            }
             await sendVideo(
               conversationId: targetConversationId,
               myDeviceId: myDeviceId,
@@ -3078,7 +3104,8 @@ class ConversationsNotifier extends ChangeNotifier
   late final MessageEditService _messageEditService = MessageEditService(this);
   late final LinkPreviewService _linkPreviewService = LinkPreviewService(this, source: () => _linkPreviewSource?.call());
   late final MediaCache _mediaCache =
-      MediaCache(media: _media, thumbnailLoader: _videoThumbnailLoader);
+      MediaCache(media: _media, thumbnailLoader: _videoThumbnailLoader, openVideoStream: kIsWeb ? null : startVideoStream);
+  late final WholeMediaLoader _wholeMedia = WholeMediaLoader(cache: _mediaCache, downloader: _chunkedDownloader);
   late final ConversationSettingsService _settings = ConversationSettingsService(
     host: this,
     secureStorage: _secureStorage,
@@ -3556,6 +3583,10 @@ class ConversationsNotifier extends ChangeNotifier
   /// Decrypted media bytes for [m] (fetching + decrypting on a miss, with
   /// concurrent-call dedupe). Delegates to [MediaCache].
   Future<List<int>?> mediaBytesFor(ChatMessage m) => _mediaCache.bytesFor(m);
+
+  /// Like [mediaBytesFor], but also reassembles media that was sent in pieces.
+  /// For saving and forwarding.
+  Future<List<int>?> mediaWholeBytesFor(ChatMessage m) => _wholeMedia.load(m);
 
   /// Path of the decrypted media for [m] on disk, streaming a large (chunked)
   /// object chunk by chunk so it is never fully in memory. [label] names the

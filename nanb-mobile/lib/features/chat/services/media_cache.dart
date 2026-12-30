@@ -7,6 +7,7 @@ import '../models/chunk_manifest.dart';
 import '../models/chunked_media_exception.dart';
 import '../models/message_kind.dart';
 import '../video/video_thumbnail_loader.dart';
+import 'video_stream_opener.dart';
 
 /// In-memory, byte-bounded LRU cache + lazy fetcher for decrypted media bytes
 /// and decoded video thumbnails, with concurrent-call dedupe. Lifted out of
@@ -17,11 +18,17 @@ class MediaCache {
   MediaCache({
     required MediaPipeline media,
     required VideoThumbnailLoader thumbnailLoader,
+    VideoStreamOpener? openVideoStream,
   })  : _media = media,
-        _thumbnailLoader = thumbnailLoader;
+        _thumbnailLoader = thumbnailLoader,
+        _openVideoStream = openVideoStream;
 
   final MediaPipeline _media;
   final VideoThumbnailLoader _thumbnailLoader;
+
+  /// Streams a chunked video so its thumbnail can be decoded without
+  /// downloading all of it. Null where that isn't possible (the browser).
+  final VideoStreamOpener? _openVideoStream;
 
   /// Max decrypted media bytes held in memory before LRU eviction.
   static const int maxBytes = 50 * 1024 * 1024;
@@ -129,16 +136,29 @@ class MediaCache {
   Future<Uint8List?> _loadThumbnail(ChatMessage m) async {
     try {
       final bytes = await bytesFor(m);
-      if (bytes == null) return null;
-      final thumb = await _thumbnailLoader.generateFor(
-        envelopeId: m.envelopeId,
-        bytes: bytes,
-      );
+      final thumb = bytes == null
+          ? await _thumbnailFromStream(m)
+          : await _thumbnailLoader.generateFor(
+              envelopeId: m.envelopeId,
+              bytes: bytes,
+            );
       if (thumb == null) return null;
       putThumbnail(m.envelopeId, thumb);
       return thumb;
     } finally {
       _inflightThumbs.remove(m.envelopeId);
+    }
+  }
+
+  Future<Uint8List?> _thumbnailFromStream(ChatMessage m) async {
+    final open = _openVideoStream;
+    if (open == null || !_manifests.containsKey(m.envelopeId)) return null;
+    final stream = await open(m);
+    if (stream == null) return null;
+    try {
+      return await _thumbnailLoader.generateFromUrl(stream.url);
+    } finally {
+      await stream.close();
     }
   }
 

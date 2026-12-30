@@ -17,6 +17,24 @@ class ChunkedMediaLimits {
   /// memory of a transfer to a few chunks rather than the whole file.
   static const int chunkBytes = 8 * 1024 * 1024;
 
+  /// Videos above this are sent in [streamingChunkBytes] pieces even though they
+  /// would fit in one blob, so a recipient can start playing before the whole
+  /// file has arrived.
+  static const int streamingThresholdBytes = 20 * 1024 * 1024;
+
+  /// Piece size for a video that is chunked only to make it stream.
+  static const int streamingChunkBytes = 4 * 1024 * 1024;
+
+  /// Whether a video of [bytes] is sent in pieces. A view-once video stays one
+  /// blob when it fits: it is opened from memory and never streamed.
+  static bool sendsChunked(int bytes, {bool viewOnce = false}) =>
+      bytes > maxSingleBlobBytes ||
+      (!viewOnce && bytes > streamingThresholdBytes);
+
+  /// Piece size for a file of [totalBytes].
+  static int chunkBytesFor(int totalBytes) =>
+      totalBytes > maxSingleBlobBytes ? chunkBytes : streamingChunkBytes;
+
   /// Largest file the app will send through the chunked path.
   static const int maxTotalBytes = 512 * 1024 * 1024;
 

@@ -63,6 +63,8 @@ class ConnectionBanner extends ConsumerWidget {
     return Container(
       width: double.infinity,
       color: colorScheme.surfaceContainerHighest,
+      // A little air so the chip does not sit flush against the messages.
+      margin: const EdgeInsets.symmetric(vertical: 2),
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,

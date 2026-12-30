@@ -1067,7 +1067,7 @@ class _MessagesListState extends State<MessagesList> {
   Future<void> _saveToGallery(BuildContext context, ChatMessage m) {
     return GallerySaver.save(
       context,
-      loadBytes: () => widget.notifier.mediaBytesFor(m),
+      loadBytes: () => widget.notifier.mediaWholeBytesFor(m),
       filename: m.mediaFilename ??
           (m.kind == MessageKind.image
               ? 'image-${m.envelopeId}'

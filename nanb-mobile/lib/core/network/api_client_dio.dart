@@ -14,6 +14,7 @@ import '../models/report_request.dart';
 import '../secure_storage/secure_storage.dart';
 import '../secure_storage/secure_storage_impl.dart';
 import 'api_client.dart';
+import 'media_delete_api.dart';
 import 'own_device_key_package_claimer.dart';
 
 /// Production Dio-backed API client. Excluded from coverage — exercised
@@ -22,7 +23,8 @@ import 'own_device_key_package_claimer.dart';
 /// **Timeouts:** the default Dio config has none, which lets a hung server
 /// freeze the UI for hours. We set sane base limits here; the bytes-to-URL
 /// methods (which exchange large media blobs) override with longer values.
-class ApiClientDio implements ApiClient, OwnDeviceKeyPackageClaimer {
+class ApiClientDio
+    implements ApiClient, OwnDeviceKeyPackageClaimer, MediaDeleteApi {
   /// [socksProxy], when set, tunnels every request through a local SOCKS5
   /// proxy (Tor). Ignored when a [dio] is injected directly (tests supply
   /// their own adapter). See `core/network/socks_proxy.dart`.
@@ -593,6 +595,19 @@ class ApiClientDio implements ApiClient, OwnDeviceKeyPackageClaimer {
       'platform': platform,
       'token': token,
     }, authed: true);
+  }
+
+  @override
+  Future<void> deleteMedia(String mediaId) async {
+    try {
+      await _dio.delete<dynamic>(
+        '/media',
+        queryParameters: {'media_id': mediaId},
+        options: Options(headers: _authHeaders),
+      );
+    } on DioException catch (e) {
+      throw _toApiError(e);
+    }
   }
 
   @override

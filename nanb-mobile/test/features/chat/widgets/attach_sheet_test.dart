@@ -39,7 +39,7 @@ void main() {
   testWidgets('offers Photos, Camera, Documents and Stickers', (tester) async {
     await open(tester);
 
-    for (final label in ['Photos', 'Camera', 'Documents', 'Stickers']) {
+    for (final label in ['Gallery', 'Camera', 'Documents', 'Stickers']) {
       expect(find.text(label), findsOneWidget);
     }
   });
@@ -62,11 +62,11 @@ void main() {
   });
 
   testWidgets('Photos then Photo returns photo', (tester) async {
-    expect(await choose(tester, ['Photos', 'Photo']), AttachAction.photo);
+    expect(await choose(tester, ['Gallery', 'Photo']), AttachAction.photo);
   });
 
   testWidgets('Photos then Video returns video', (tester) async {
-    expect(await choose(tester, ['Photos', 'Video']), AttachAction.video);
+    expect(await choose(tester, ['Gallery', 'Video']), AttachAction.video);
   });
 
   testWidgets('Documents returns file', (tester) async {

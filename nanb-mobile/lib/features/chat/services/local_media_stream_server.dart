@@ -14,12 +14,22 @@ import 'chunk_range_reader.dart';
 /// nothing off the device (and no other app that doesn't know the token) can
 /// read the plaintext. Every chunk is verified by `fetchChunk` before it is
 /// served.
+///
+/// Android's player gives up on a read that is silent for 8 seconds, and its
+/// retry can resume at the wrong offset. A chunk that is slower than that must
+/// therefore never leave the connection quiet: before the response starts the
+/// player is redirected back here (which restarts its timer), and mid-response
+/// the tail of the current chunk is trickled out until the next one arrives.
 class LocalMediaStreamServer {
   LocalMediaStreamServer({
     required ChunkManifest manifest,
     required Future<List<int>> Function(int index) fetchChunk,
     this.mimeType = 'video/mp4',
     int cachedChunks = 3,
+    this.redirectAfter = const Duration(seconds: 5),
+    this.dripEvery = const Duration(seconds: 4),
+    this.holdBackBytes = 64 * 1024,
+    this.dripBytes = 1024,
   }) : _reader = ChunkRangeReader(
           manifest: manifest,
           fetchChunk: fetchChunk,
@@ -28,6 +38,10 @@ class LocalMediaStreamServer {
 
   final ChunkRangeReader _reader;
   final String mimeType;
+  final Duration redirectAfter;
+  final Duration dripEvery;
+  final int holdBackBytes;
+  final int dripBytes;
 
   HttpServer? _server;
   late final String _token = _newToken();
@@ -80,6 +94,16 @@ class LocalMediaStreamServer {
       }
       final start = range?.$1 ?? 0;
       final end = range?.$2 ?? total - 1;
+      if (req.method != 'HEAD' &&
+          !await _readyWithin(
+            _reader.chunk(_reader.chunkAt(start)),
+            redirectAfter,
+          )) {
+        res.statusCode = HttpStatus.temporaryRedirect;
+        res.headers.set(HttpHeaders.locationHeader, req.requestedUri.toString());
+        res.contentLength = 0;
+        return;
+      }
       res.statusCode = range == null ? HttpStatus.ok : HttpStatus.partialContent;
       if (range != null) {
         res.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$total');
@@ -87,16 +111,9 @@ class LocalMediaStreamServer {
       res.contentLength = end - start + 1;
       if (req.method == 'HEAD') return;
 
-      var pos = start;
-      for (var i = _reader.chunkAt(start); pos <= end; i++) {
-        final chunk = await _reader.chunk(i);
-        _reader.prefetch(i + 1);
-        final base = _reader.chunkStart(i);
-        final from = pos - base;
-        final to = min(end - base + 1, chunk.length);
-        res.add(from == 0 && to == chunk.length ? chunk : chunk.sublist(from, to));
-        pos = base + to;
-      }
+      // Buffered output would sit on the trickled bytes instead of sending them.
+      res.bufferOutput = false;
+      await _writeBody(res, start, end);
     } catch (_) {
       // A failed chunk or a dropped client: cut the connection so the player
       // sees an error rather than a silently short body.
@@ -108,6 +125,53 @@ class LocalMediaStreamServer {
       try {
         await res.close();
       } catch (_) {/* client went away */}
+    }
+  }
+
+  Future<void> _writeBody(HttpResponse res, int start, int end) async {
+    var pos = start;
+    for (var i = _reader.chunkAt(start); pos <= end; i++) {
+      final chunk = await _reader.chunk(i);
+      _reader.prefetch(i + 1);
+      final base = _reader.chunkStart(i);
+      final from = pos - base;
+      final to = min(end - base + 1, chunk.length);
+      final piece =
+          from == 0 && to == chunk.length ? chunk : chunk.sublist(from, to);
+      pos = base + to;
+      if (pos > end) {
+        res.add(piece);
+      } else {
+        await _writeWhileLoading(res, piece, _reader.chunk(i + 1));
+      }
+    }
+  }
+
+  /// Sends [piece], holding its tail back and trickling it out for as long as
+  /// [next] is still loading.
+  Future<void> _writeWhileLoading(
+    HttpResponse res,
+    List<int> piece,
+    Future<List<int>> next,
+  ) async {
+    var sent = max(0, piece.length - holdBackBytes);
+    res.add(piece.sublist(0, sent));
+    await res.flush();
+    while (!await _readyWithin(next, dripEvery)) {
+      final upTo = min(sent + dripBytes, piece.length);
+      res.add(piece.sublist(sent, upTo));
+      sent = upTo;
+      await res.flush();
+    }
+    res.add(piece.sublist(sent));
+  }
+
+  static Future<bool> _readyWithin(Future<List<int>> chunk, Duration wait) async {
+    try {
+      await chunk.timeout(wait);
+      return true;
+    } on TimeoutException {
+      return false;
     }
   }
 }

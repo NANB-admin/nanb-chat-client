@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
@@ -33,7 +34,7 @@ class MediaCipher {
         secretKey: SecretKey(key),
         nonce: nonce,
       );
-      return <int>[...nonce, ...box.cipherText, ...box.mac.bytes];
+      return _wire(nonce, box);
     });
     return MediaEncryptResult(ciphertext: wire, key: key);
   }
@@ -53,8 +54,19 @@ class MediaCipher {
         secretKey: SecretKey(key),
         nonce: nonce,
       );
-      return <int>[...nonce, ...box.cipherText, ...box.mac.bytes];
+      return _wire(nonce, box);
     });
+  }
+
+  /// `nonce || cipher || tag` in one byte buffer. Spreading these into a plain
+  /// list costs several bytes per byte of media and runs a phone out of memory
+  /// on a video.
+  static Uint8List _wire(List<int> nonce, SecretBox box) {
+    final macStart = nonce.length + box.cipherText.length;
+    return Uint8List(macStart + box.mac.bytes.length)
+      ..setRange(0, nonce.length, nonce)
+      ..setRange(nonce.length, macStart, box.cipherText)
+      ..setRange(macStart, macStart + box.mac.bytes.length, box.mac.bytes);
   }
 
   /// A fresh random 256-bit media key.
@@ -70,16 +82,17 @@ class MediaCipher {
     if (ciphertext.length < 12 + 16) {
       throw const FormatException('media: ciphertext too short');
     }
-    final nonce = ciphertext.sublist(0, 12);
-    final macStart = ciphertext.length - 16;
-    final cipher = ciphertext.sublist(12, macStart);
-    final macBytes = ciphertext.sublist(macStart);
+    final wire = _asBytes(ciphertext);
+    final macStart = wire.length - 16;
+    final nonce = wire.sublist(0, 12);
+    final cipher = Uint8List.sublistView(wire, 12, macStart);
+    final macBytes = wire.sublist(macStart);
     // Authenticate + decrypt off the UI isolate (see `encrypt`). A tag
     // mismatch throws inside the isolate and re-throws on this isolate.
     return runOffUiThread(() async {
       final box = SecretBox(cipher, nonce: nonce, mac: Mac(macBytes));
       final pt = await _aead.decrypt(box, secretKey: SecretKey(key));
-      return List<int>.from(pt);
+      return _asBytes(pt);
     });
   }
 
@@ -93,6 +106,9 @@ class MediaCipher {
       return List<int>.from(hash.bytes);
     });
   }
+
+  static Uint8List _asBytes(List<int> bytes) =>
+      bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
 
   static List<int> _randomBytes(int n) {
     final rng = Random.secure();

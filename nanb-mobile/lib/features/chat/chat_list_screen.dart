@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../app/design_tokens.dart';
 import '../../app/providers.dart';
-import '../../app/router.dart';
 import '../../app/split_view/split_view_scope.dart';
 import '../../app/widgets/app_sheet.dart';
 import 'camera_share_action.dart';
@@ -208,7 +206,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
         child: Column(
           children: [
             ChatListHeader(
-              onOverflow: () => context.push(Routes.settings),
               onNewChat: _showNewChatSheet,
               onCamera: ref.watch(cameraCaptureProvider).isSupported
                   ? () => captureAndShare(context, ref)

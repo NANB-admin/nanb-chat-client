@@ -173,6 +173,9 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
         height: height,
         keyboardInset: keyboardInset,
         tallTabs: {
+          // Stickers: a keyboard-high panel shows about one row, which reads as
+          // the whole collection and leaves very little to scroll with.
+          if (hasStickers) 0,
           if (hasGif) leadingTabs - 1,
           leadingTabs, // emoji search
         },

@@ -18,6 +18,10 @@ class VideoThumbnailLoader {
   final VideoThumbnailGenerator _generator;
   final TempMediaStore _tempMediaStore;
 
+  /// Decodes a frame of the video served at [url].
+  Future<Uint8List?> generateFromUrl(Uri url) =>
+      _generator.generate(url.toString());
+
   /// Persists [bytes] to a temp file named with [envelopeId] (so concurrent
   /// thumbnails for different messages don't clobber each other), decodes a
   /// frame, then DELETES the temp file — the decoded frame lives in memory, so

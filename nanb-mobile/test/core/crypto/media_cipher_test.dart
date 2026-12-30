@@ -1,8 +1,29 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/core/crypto/media_cipher.dart';
 
 void main() {
   group('MediaCipher', () {
+    // A plain List<int> costs several bytes per element; on a phone that ran a
+    // mid-sized video out of memory and left its upload spinning forever.
+    test('encrypt returns a compact byte buffer', () async {
+      final r = await MediaCipher.encrypt(Uint8List(64));
+      expect(r.ciphertext, isA<Uint8List>());
+    });
+
+    test('encryptWithKey returns a compact byte buffer', () async {
+      final wire =
+          await MediaCipher.encryptWithKey(Uint8List(64), MediaCipher.newKey());
+      expect(wire, isA<Uint8List>());
+    });
+
+    test('decrypt returns a compact byte buffer', () async {
+      final r = await MediaCipher.encrypt(Uint8List(64));
+      final pt = await MediaCipher.decrypt(ciphertext: r.ciphertext, key: r.key);
+      expect(pt, isA<Uint8List>());
+    });
+
     test('encrypt + decrypt round-trips arbitrary bytes', () async {
       final plaintext = List<int>.generate(257, (i) => i & 0xff);
       final r = await MediaCipher.encrypt(plaintext);

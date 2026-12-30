@@ -16,25 +16,28 @@ class CatchupIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return IgnorePointer(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          LinearProgressIndicator(
-            minHeight: 2,
-            color: t.accent,
-            backgroundColor: t.border,
-          ),
-          Container(
-            color: t.surface.withValues(alpha: 0.9),
-            padding: const EdgeInsets.symmetric(vertical: 3),
-            alignment: Alignment.center,
-            child: Text(
-              'Updating…',
-              style: TextStyle(color: t.textFaint, fontSize: 11),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LinearProgressIndicator(
+              minHeight: 2,
+              color: t.accent,
+              backgroundColor: t.border,
             ),
-          ),
-        ],
+            Container(
+              color: t.surface.withValues(alpha: 0.9),
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              alignment: Alignment.center,
+              child: Text(
+                'Updating…',
+                style: TextStyle(color: t.textFaint, fontSize: 11),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

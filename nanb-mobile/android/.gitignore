@@ -13,3 +13,4 @@ key.properties
 **/*.keystore
 **/*.jks
 /build/
+upload-key.properties

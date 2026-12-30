@@ -1,7 +1,8 @@
 import '../models/chat_message.dart';
+import 'media_chunk_source.dart';
 
 /// The narrow slice of `ConversationsNotifier` that delivering an OS share
-/// needs: the four user-visible send paths, nothing else.
+/// needs: the user-visible send paths, nothing else.
 ///
 /// Same pattern as `NotifierServiceHost` — `ConversationsNotifier` implements
 /// this directly (the signatures ARE its own), so `ShareDispatcher` can be
@@ -31,6 +32,14 @@ abstract interface class ShareSendTarget {
     required String mimeType,
     String caption,
     bool forwarded,
+  });
+
+  Future<void> sendLargeVideo({
+    required String conversationId,
+    required String myDeviceId,
+    required MediaChunkSource source,
+    required String mimeType,
+    String caption,
   });
 
   Future<void> sendFile({

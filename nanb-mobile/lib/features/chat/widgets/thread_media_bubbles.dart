@@ -365,6 +365,15 @@ class _VideoBubbleAsyncState extends State<VideoBubbleAsync> {
     _load();
   }
 
+  /// A video sent in pieces has nothing to decode until its upload finishes.
+  @override
+  void didUpdateWidget(VideoBubbleAsync old) {
+    super.didUpdateWidget(old);
+    if (_thumbnail == null && old.message.mediaId != widget.message.mediaId) {
+      _load();
+    }
+  }
+
   Future<void> _load() async {
     final thumb = await widget.notifier.videoThumbnailFor(widget.message);
     if (!mounted || thumb == null) return;

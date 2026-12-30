@@ -8,6 +8,7 @@ import '../../app/design_tokens.dart';
 import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
+import '../../core/device_limits.dart';
 import '../../core/models/device_kind.dart';
 import 'device_link_payload.dart';
 import 'widgets/nanb_button.dart';
@@ -144,7 +145,7 @@ class _LinkPrimaryDeviceScreenState extends ConsumerState<LinkPrimaryDeviceScree
               _InfoCard(t: t, error: _formatError),
             const Spacer(),
             Text(
-              '1 of 3 devices linked',
+              '1 of $maxLinkedDevices devices linked',
               textAlign: TextAlign.center,
               style: interStyle(
                 fontSize: 11,
@@ -272,7 +273,7 @@ class _InfoCard extends StatelessWidget {
         border: Border.all(color: t.border),
       ),
       child: Text(
-        'Up to 3 linked devices per account. Each device gets its own keys — '
+        'Up to $maxLinkedDevices linked devices per account. Each device gets its own keys — '
         'compromise of one does not affect the others.',
         style: TextStyle(fontSize: 12, color: t.textMuted, height: 1.5),
       ),

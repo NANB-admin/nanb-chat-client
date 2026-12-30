@@ -26,7 +26,7 @@ class ChunkedMediaUploader {
     this._api, {
     Duration? Function()? ttlProvider,
     Future<void> Function(Duration)? delay,
-    int chunkBytes = ChunkedMediaLimits.chunkBytes,
+    int? chunkBytes,
   })  : _ttlProvider = ttlProvider,
         _chunkBytes = chunkBytes,
         _retry = TransientRetry(delay: delay);
@@ -34,7 +34,8 @@ class ChunkedMediaUploader {
   final ApiClient _api;
   final TransientRetry _retry;
   final Duration? Function()? _ttlProvider;
-  final int _chunkBytes;
+  /// Fixed piece size; null picks one from the file's size.
+  final int? _chunkBytes;
 
   /// MIME for chunk and manifest blobs: they are opaque ciphertext whatever the
   /// media inside is.
@@ -55,11 +56,12 @@ class ChunkedMediaUploader {
     if (total > ChunkedMediaLimits.maxTotalBytes) {
       throw StateError('chunked upload: source exceeds the maximum size');
     }
-    final count = (total + _chunkBytes - 1) ~/ _chunkBytes;
+    final chunkBytes = _chunkBytes ?? ChunkedMediaLimits.chunkBytesFor(total);
+    final count = (total + chunkBytes - 1) ~/ chunkBytes;
 
     for (var i = session.done.length; i < count; i++) {
-      final start = i * _chunkBytes;
-      final end = start + _chunkBytes > total ? total : start + _chunkBytes;
+      final start = i * chunkBytes;
+      final end = start + chunkBytes > total ? total : start + chunkBytes;
       final plain = await source.read(start, end);
       if (plain.length != end - start) {
         throw StateError('chunked upload: source changed while uploading');

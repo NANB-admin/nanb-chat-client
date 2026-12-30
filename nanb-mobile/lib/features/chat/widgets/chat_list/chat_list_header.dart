@@ -5,18 +5,16 @@ import '../../../../app/widgets/app_icon.dart';
 import 'circle_action_button.dart';
 import 'screen_title.dart';
 
-/// Overflow, camera and new-chat buttons above the "Chats" title. In the
+/// Camera and new-chat buttons above the "Chats" title. In the
 /// Archived folder it is a back button beside that folder's title instead.
 class ChatListHeader extends StatelessWidget {
   const ChatListHeader({
     super.key,
-    required this.onOverflow,
     required this.onNewChat,
     this.onCamera,
     this.onBackFromArchived,
   });
 
-  final VoidCallback onOverflow;
   final VoidCallback onNewChat;
 
   /// Null hides the camera button (capture unsupported).
@@ -53,12 +51,6 @@ class ChatListHeader extends StatelessWidget {
         children: [
           Row(
             children: [
-              CircleActionButton(
-                tooltip: 'More',
-                fill: t.surface,
-                icon: Icon(Icons.more_horiz, size: 24, color: t.text),
-                onPressed: onOverflow,
-              ),
               const Spacer(),
               if (camera != null) ...[
                 CircleActionButton(

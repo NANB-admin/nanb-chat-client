@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nanb_chat/features/chat/widgets/emoji_picker_sheet.dart';
 
@@ -29,6 +30,29 @@ void main() {
     await pumpPanel(tester);
 
     expect(panelHeight(tester), 300);
+  });
+
+  testWidgets('the sticker tab makes the panel taller', (tester) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: EmojiPickerPanel(
+              controller: TextEditingController(),
+              startOnStickers: true,
+              onStickerSelected: (_) {},
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    expect(panelHeight(tester), 540);
   });
 
   testWidgets('the search tab makes the panel taller', (tester) async {

@@ -9,20 +9,16 @@ import '../../app/inter_style.dart';
 import '../../app/providers.dart';
 import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/device_limits.dart';
 import '../../core/models/device.dart';
 import '../../core/models/device_kind.dart';
 import '../onboarding/widgets/nanb_button.dart';
 import 'widgets/own_device_sync_banner.dart';
 import 'widgets/settings_scaffold.dart';
 
-/// Max devices an account may have linked at once (mirrors the client cap; the
-/// server allows a little more headroom). Linking is disabled at this count
-/// until the user removes a device.
-const int _maxDevices = 3;
-
 /// Settings → Account → Linked devices. Lists every active device the server
-/// knows about for this account, lets the user link a new one (until the cap),
-/// and revoke any other device.
+/// knows about for this account, lets the user link a new one (until
+/// [maxLinkedDevices]), and revoke any other device.
 class LinkedDevicesScreen extends ConsumerStatefulWidget {
   const LinkedDevicesScreen({super.key});
 
@@ -142,14 +138,14 @@ class _LinkedDevicesScreenState extends ConsumerState<LinkedDevicesScreen> {
             return _ErrorBody(t: t, error: snap.error!);
           }
           final devices = snap.data ?? const [];
-          final atCap = devices.length >= _maxDevices;
+          final atCap = devices.length >= maxLinkedDevices;
           return ListView(
             children: [
               OwnDeviceSyncBanner(
                   progress:
                       ref.read(conversationsProvider).ownDeviceSyncProgress),
               SettingsSectionHeader(
-                  label: '${devices.length} of $_maxDevices devices'),
+                  label: '${devices.length} of $maxLinkedDevices devices'),
               SettingsCard(
                 children: [
                   for (var i = 0; i < devices.length; i++)
@@ -202,7 +198,7 @@ class _LinkedDevicesScreenState extends ConsumerState<LinkedDevicesScreen> {
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 0),
                 child: Text(
                   atCap
-                      ? 'Device limit reached ($_maxDevices). Remove a device '
+                      ? 'Device limit reached ($maxLinkedDevices). Remove a device '
                           'above to link a new one.'
                       : 'Each device gets its own keypair — compromise of one '
                           'does not affect the others. Every linked device '

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/platform/browser_object_url.dart';
@@ -11,7 +13,7 @@ import '../../../core/platform/web_media_stream.dart';
 import '../conversations_notifier.dart';
 import '../models/chat_message.dart';
 import '../services/gallery_saver.dart';
-import 'video_controls_bar.dart';
+import 'video_stage.dart';
 
 /// Fullscreen video player. Navigated to with conversationId + envelopeId;
 /// pulls the message from `conversationsProvider`, decrypts bytes via
@@ -137,6 +139,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         return;
       }
       setState(() => _controller = c);
+      unawaited(_keepScreenOn(true));
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
@@ -158,8 +161,16 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     return VideoPlayerController.networkUrl(stream.url);
   }
 
+  /// Best effort: a platform that can't hold the screen on still plays.
+  Future<void> _keepScreenOn(bool on) async {
+    try {
+      await WakelockPlus.toggle(enable: on);
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    unawaited(_keepScreenOn(false));
     _closeStream?.call();
     _webStream?.close();
     _controller?.dispose();
@@ -174,7 +185,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     final m = _message!;
     return GallerySaver.save(
       context,
-      loadBytes: () => ref.read(conversationsProvider).mediaBytesFor(m),
+      loadBytes: () => ref.read(conversationsProvider).mediaWholeBytesFor(m),
       filename: m.mediaFilename ?? 'video-${m.envelopeId}.mp4',
       envelopeId: m.envelopeId,
       isImage: false,
@@ -183,52 +194,50 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final controller = _controller;
+    final topBar = AppBar(
+      backgroundColor: Colors.black54,
+      foregroundColor: Colors.white,
+      actions: [
+        if (_message != null)
+          IconButton(
+            tooltip: 'Save to gallery',
+            icon: const Icon(Icons.download),
+            onPressed: _save,
+          ),
+      ],
+    );
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        actions: [
-          if (_message != null)
-            IconButton(
-              tooltip: 'Save to gallery',
-              icon: const Icon(Icons.download),
-              onPressed: _save,
-            ),
+      // Once playing, the bar lives inside the stage so it can hide.
+      appBar: controller == null ? topBar : null,
+      body: controller != null
+          ? VideoStage(controller: controller, topBar: topBar)
+          : _waiting(),
+    );
+  }
+
+  Widget _waiting() {
+    if (_error != null) {
+      return Center(
+        child: Text(_error!, style: const TextStyle(color: Colors.white)),
+      );
+    }
+    final progress = _progress;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircularProgressIndicator(value: progress),
+          const SizedBox(height: 16),
+          Text(
+            progress == null
+                ? 'Loading video…'
+                : 'Downloading… ${(progress * 100).round()}%',
+            style: const TextStyle(color: Colors.white),
+          ),
         ],
       ),
-      body: _error != null
-          ? Center(
-              child: Text(_error!, style: const TextStyle(color: Colors.white)))
-          : _controller == null
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(value: _progress),
-                      if (_progress != null) ...[
-                        const SizedBox(height: 16),
-                        Text(
-                          'Downloading… ${(_progress! * 100).round()}%',
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                      ],
-                    ],
-                  ),
-                )
-              : Column(
-                  children: [
-                    Expanded(
-                      child: Center(
-                        child: AspectRatio(
-                          aspectRatio: _controller!.value.aspectRatio,
-                          child: VideoPlayer(_controller!),
-                        ),
-                      ),
-                    ),
-                    VideoControlsBar(controller: _controller!),
-                  ],
-                ),
     );
   }
 }
